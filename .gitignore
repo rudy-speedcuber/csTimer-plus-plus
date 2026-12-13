@@ -1,0 +1,23 @@
+# Local agent memory / private notes
+AGENTS.md
+GEMINI.md
+
+# Private signing keys & secrets (NEVER commit!)
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Backups, logs, archives
+*.bak
+*.zip
+*.crx
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+node_modules/

@@ -1,0 +1,2729 @@
+"use strict";
+
+/**
+ * csTimer++ Core (MAIN world)
+ * - Lightweight namespace window.__CSTIMER_PP__
+ * - Dual-layer config persistence (chrome.storage.local bridge + csTimer kernel property)
+ * - Event bus (config, gyro, gyroReset, cubeSolvedReset)
+ * - Isolated native Scramble & SmartCube progress renderer (#cstpp-scr-view):
+ *     * Renders original csTimer scramble + SmartCube current-move highlight (.smrtScrDim/.smrtScrCur/.smrtScrAct/.smrtScrMrk)
+ *     * 100% immune to csTimer+ overwriting/squashing #scrambleTxt, with ZERO MutationObserver (cannot freeze)
+ */
+(function () {
+	if (window.__CSTIMER_PP__ && window.__CSTIMER_PP__._initialized) {
+		return;
+	}
+
+	var DEFAULT_VCUBE_BINDINGS = {
+		KeyI: "R", KeyK: "R'", KeyJ: "U", KeyF: "U'",
+		KeyH: "F", KeyG: "F'", KeyD: "L", KeyE: "L'",
+		KeyS: "D", KeyL: "D'", KeyW: "B", KeyO: "B'",
+		KeyU: "Rw", KeyM: "Rw'", KeyV: "Lw", KeyR: "Lw'",
+		Comma: "Uw", KeyC: "Uw'", KeyZ: "Dw", Slash: "Dw'",
+		Digit5: "M", Digit6: "M", Period: "M'", KeyX: "M'",
+		Digit2: "E", Digit9: "E'", Digit0: "S", Digit1: "S'",
+		KeyT: "x", KeyY: "x", KeyN: "x'", KeyB: "x'",
+		Semicolon: "y", KeyA: "y'", KeyP: "z", KeyQ: "z'"
+	};
+
+	function normalizeVcubeMoveName(mv) {
+		if (!mv || typeof mv !== 'string') return mv;
+		var s = mv.trim();
+		var m = /^([rludfb])(['2]?)$/.exec(s);
+		if (m) return m[1].toUpperCase() + 'w' + m[2];
+		return s;
+	}
+
+	function normalizeVcubeBindings(obj) {
+		var out = {};
+		if (obj && typeof obj === 'object') {
+			for (var k in obj) {
+				if (Object.prototype.hasOwnProperty.call(obj, k)) {
+					out[k] = normalizeVcubeMoveName(obj[k]);
+				}
+			}
+		}
+		return out;
+	}
+
+	function normalizeSavedPresets(obj) {
+		var out = {};
+		if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+		var count = 0;
+		for (var name in obj) {
+			if (!Object.prototype.hasOwnProperty.call(obj, name)) continue;
+			var cleanName = String(name || '').trim().slice(0, 32);
+			if (!cleanName || !obj[name] || typeof obj[name] !== 'object' || Array.isArray(obj[name])) continue;
+			out[cleanName] = normalizeVcubeBindings(obj[name]);
+			if (++count >= 24) break;
+		}
+		return out;
+	}
+
+	function cloneFlat(obj) {
+		var out = {};
+		if (obj && typeof obj === 'object') {
+			for (var k in obj) {
+				if (Object.prototype.hasOwnProperty.call(obj, k)) {
+					out[k] = obj[k];
+				}
+			}
+		}
+		return out;
+	}
+
+	var config = {
+		vcube: {
+			enabled: true,
+			preset: 'cstimer',
+			bindings: cloneFlat(DEFAULT_VCUBE_BINDINGS),
+			savedPresets: {}
+		}
+	};
+
+	var listeners = {};
+	var readyQueue = [];
+	var csTimerReady = false;
+
+	function on(evt, fn) {
+		var list = listeners[evt] || (listeners[evt] = []);
+		if (list.indexOf(fn) === -1) list.push(fn);
+	}
+
+	function emit(evt, a, b, c, d) {
+		var list = listeners[evt];
+		if (!list || !list.length) return;
+		for (var i = 0; i < list.length; i++) {
+			try {
+				list[i](a, b, c, d);
+			} catch (err) {
+				console.error('[csTimer++] listener error:', evt, err);
+			}
+		}
+	}
+
+	var hasKernelCfgOnBoot = false;
+	var bootComplete = false;
+
+	function getConfigSnapshot() {
+		return {
+			vcube: {
+				enabled: config.vcube.enabled,
+				preset: config.vcube.preset,
+				bindings: normalizeVcubeBindings(config.vcube.bindings),
+				savedPresets: normalizeSavedPresets(config.vcube.savedPresets)
+			}
+		};
+	}
+
+	function mergeIncoming(incoming) {
+		if (!incoming || typeof incoming !== 'object') return;
+		var v = incoming.vcube;
+		if (v && typeof v === 'object') {
+			if (v.enabled !== undefined) config.vcube.enabled = !!v.enabled;
+			if (v.preset) config.vcube.preset = String(v.preset);
+			if (v.bindings && typeof v.bindings === 'object') {
+				config.vcube.bindings = normalizeVcubeBindings(v.bindings);
+			}
+			if (v.savedPresets && typeof v.savedPresets === 'object') {
+				config.vcube.savedPresets = normalizeSavedPresets(v.savedPresets);
+			}
+		}
+	}
+
+	function loadFromKernelProp() {
+		try {
+			if (typeof kernel !== 'undefined' && kernel.getProp) {
+				var raw = kernel.getProp('cstppCfg', '') || kernel.getProp('cstProCfg', '');
+				if (raw && typeof raw === 'string' && raw.charCodeAt(0) === 123) {
+					mergeIncoming(JSON.parse(raw));
+					hasKernelCfgOnBoot = true;
+					try {
+						window.postMessage({ __cstppBridge: true, type: 'save_config', data: getConfigSnapshot() }, '*');
+					} catch (e) {}
+				}
+			}
+		} catch (e) {}
+	}
+
+	function saveConfig() {
+		var snapshot = getConfigSnapshot();
+		try {
+			if (typeof kernel !== 'undefined' && kernel.setProp) {
+				kernel.setProp('cstppCfg', JSON.stringify(snapshot));
+			}
+		} catch (e) {}
+		try {
+			window.postMessage({ __cstppBridge: true, type: 'save_config', data: snapshot }, '*');
+		} catch (e) {}
+	}
+
+	function saveConfigAsync(snapshot) {
+		var payload = snapshot ? Object.assign({}, snapshot) : getConfigSnapshot();
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function () {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve(true);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(finish, 1200);
+			try {
+				payload.__reqId = reqId;
+				window.postMessage({ __cstppBridge: true, type: 'save_config', data: payload }, '*');
+			} catch (e) {
+				finish();
+			}
+		});
+	}
+
+	function updateConfig(section, patch) {
+		if (section !== 'vcube' || !patch) return config;
+		if (patch.enabled !== undefined) config.vcube.enabled = !!patch.enabled;
+		if (patch.preset !== undefined) config.vcube.preset = String(patch.preset);
+		if (patch.bindings && typeof patch.bindings === 'object') {
+			config.vcube.bindings = normalizeVcubeBindings(patch.bindings);
+		}
+		if (patch.savedPresets && typeof patch.savedPresets === 'object') {
+			config.vcube.savedPresets = normalizeSavedPresets(patch.savedPresets);
+		}
+		saveConfig();
+		emit('config', config, section);
+		return config;
+	}
+
+	var gyroSolveStore = {};
+	var gyroBySolSig = {};
+	var inspTimeStore = {};
+	var inspBySolSig = {};
+	var pendingBatchResolvers = {};
+	var batchReqSeq = 0;
+
+	// --- Compact Gyro v3 Codec (~3x smaller than v2 JSON, higher angular precision via Smallest-Three) ---
+	// Frame layout: 48 bits = 6 bytes = 8 Base64 chars per frame:
+	//   w0 (24b) = (dt [13b, 0..8191ms] << 11) | (aQ + 1023 [11b, 0..2046])
+	//   w1 (24b) = (largestIdx [2b, 0..3] << 22) | ((bQ + 1023) [11b] << 11) | (cQ + 1023 [11b])
+	// Ori pairs layout: 2 ASCII chars 'A'..'X' (65..88) per [o0, o1] move pair.
+	var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	var B64_DEC = (function () {
+		var lut = new Int8Array(128);
+		for (var i = 0; i < 128; i++) lut[i] = -1;
+		for (var j = 0; j < 64; j++) lut[B64_CHARS.charCodeAt(j)] = j;
+		return lut;
+	})();
+	var GYRO_Q_SCALE = 1023 * Math.SQRT2;
+	var GYRO_INV_Q_SCALE = Math.SQRT1_2 / 1023;
+	var GYRO_DEADBAND_DOT = Math.cos(0.5 * Math.PI / 180 / 2); // 0.5 deg rotation threshold
+
+	function encodeGyroFrameInto(chunks, dt, qx, qy, qz, qw) {
+		var len = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+		if (len > 1e-6) {
+			qx /= len; qy /= len; qz /= len; qw /= len;
+		} else {
+			qx = 0; qy = 0; qz = 0; qw = 1;
+		}
+		var ax = Math.abs(qx), ay = Math.abs(qy), az = Math.abs(qz), aw = Math.abs(qw);
+		var idx = 3, sign = qw < 0 ? -1 : 1, maxV = aw;
+		if (ax > maxV) { maxV = ax; idx = 0; sign = qx < 0 ? -1 : 1; }
+		if (ay > maxV) { maxV = ay; idx = 1; sign = qy < 0 ? -1 : 1; }
+		if (az > maxV) { maxV = az; idx = 2; sign = qz < 0 ? -1 : 1; }
+
+		var a, b, c;
+		if (idx === 0) { a = qy * sign; b = qz * sign; c = qw * sign; }
+		else if (idx === 1) { a = qx * sign; b = qz * sign; c = qw * sign; }
+		else if (idx === 2) { a = qx * sign; b = qy * sign; c = qw * sign; }
+		else { a = qx * sign; b = qy * sign; c = qz * sign; }
+
+		var aQ = Math.round(a * GYRO_Q_SCALE);
+		var bQ = Math.round(b * GYRO_Q_SCALE);
+		var cQ = Math.round(c * GYRO_Q_SCALE);
+		if (aQ < -1023) aQ = -1023; else if (aQ > 1023) aQ = 1023;
+		if (bQ < -1023) bQ = -1023; else if (bQ > 1023) bQ = 1023;
+		if (cQ < -1023) cQ = -1023; else if (cQ > 1023) cQ = 1023;
+
+		var dtC = dt < 0 ? 0 : (dt > 8191 ? 8191 : (dt | 0));
+		var w0 = (dtC << 11) | (aQ + 1023);
+		var w1 = (idx << 22) | ((bQ + 1023) << 11) | (cQ + 1023);
+
+		chunks.push(
+			B64_CHARS.charAt((w0 >>> 18) & 63) +
+			B64_CHARS.charAt((w0 >>> 12) & 63) +
+			B64_CHARS.charAt((w0 >>> 6) & 63) +
+			B64_CHARS.charAt(w0 & 63) +
+			B64_CHARS.charAt((w1 >>> 18) & 63) +
+			B64_CHARS.charAt((w1 >>> 12) & 63) +
+			B64_CHARS.charAt((w1 >>> 6) & 63) +
+			B64_CHARS.charAt(w1 & 63)
+		);
+	}
+
+	function packGyroFramesV3(flatFrames) {
+		if (!Array.isArray(flatFrames) || flatFrames.length < 5) return '';
+		var n = Math.floor(flatFrames.length / 5);
+		var chunks = [];
+		var prevT = 0;
+		var hasPrev = false;
+		var prevQx = 0, prevQy = 0, prevQz = 0, prevQw = 1;
+		var hasPending = false;
+		var pendT = 0, pendQx = 0, pendQy = 0, pendQz = 0, pendQw = 1;
+
+		function emitPoint(t, qx, qy, qz, qw) {
+			t = Math.max(hasPrev ? prevT : 0, Math.round(t));
+			if (!hasPrev) {
+				while (t - prevT > 8191) {
+					encodeGyroFrameInto(chunks, 8191, qx, qy, qz, qw);
+					prevT += 8191;
+				}
+				encodeGyroFrameInto(chunks, t - prevT, qx, qy, qz, qw);
+				prevT = t;
+				prevQx = qx; prevQy = qy; prevQz = qz; prevQw = qw;
+				hasPrev = true;
+				return;
+			}
+			var dt = t - prevT;
+			while (dt > 8191) {
+				encodeGyroFrameInto(chunks, 8191, prevQx, prevQy, prevQz, prevQw);
+				prevT += 8191;
+				dt -= 8191;
+			}
+			encodeGyroFrameInto(chunks, dt, qx, qy, qz, qw);
+			prevT = t;
+			prevQx = qx; prevQy = qy; prevQz = qz; prevQw = qw;
+		}
+
+		for (var i = 0; i < n; i++) {
+			var base = i * 5;
+			var t = flatFrames[base];
+			var x = flatFrames[base + 1];
+			var y = flatFrames[base + 2];
+			var z = flatFrames[base + 3];
+			var w = flatFrames[base + 4];
+			var len = Math.sqrt(x * x + y * y + z * z + w * w);
+			if (len > 1e-6) { x /= len; y /= len; z /= len; w /= len; }
+			else { x = 0; y = 0; z = 0; w = 1; }
+
+			if (!hasPrev) {
+				emitPoint(t, x, y, z, w);
+				continue;
+			}
+			var dot = Math.abs(x * prevQx + y * prevQy + z * prevQz + w * prevQw);
+			if (dot >= GYRO_DEADBAND_DOT) {
+				hasPending = true;
+				pendT = t; pendQx = x; pendQy = y; pendQz = z; pendQw = w;
+			} else {
+				if (hasPending) {
+					emitPoint(pendT, pendQx, pendQy, pendQz, pendQw);
+					hasPending = false;
+				}
+				emitPoint(t, x, y, z, w);
+			}
+		}
+		if (hasPending) {
+			emitPoint(pendT, pendQx, pendQy, pendQz, pendQw);
+		}
+		return chunks.join('');
+	}
+
+	function unpackGyroFramesV3(b64) {
+		if (typeof b64 !== 'string' || b64.length < 8) return [];
+		var n = Math.floor(b64.length / 8);
+		var out = new Array(n * 5);
+		var curT = 0;
+		var outLen = 0;
+		for (var i = 0; i < n; i++) {
+			var p = i * 8;
+			var c0 = b64.charCodeAt(p), c1 = b64.charCodeAt(p + 1), c2 = b64.charCodeAt(p + 2), c3 = b64.charCodeAt(p + 3);
+			var c4 = b64.charCodeAt(p + 4), c5 = b64.charCodeAt(p + 5), c6 = b64.charCodeAt(p + 6), c7 = b64.charCodeAt(p + 7);
+			if (c0 >= 128 || c1 >= 128 || c2 >= 128 || c3 >= 128 || c4 >= 128 || c5 >= 128 || c6 >= 128 || c7 >= 128) break;
+			var d0 = B64_DEC[c0], d1 = B64_DEC[c1], d2 = B64_DEC[c2], d3 = B64_DEC[c3];
+			var d4 = B64_DEC[c4], d5 = B64_DEC[c5], d6 = B64_DEC[c6], d7 = B64_DEC[c7];
+			if ((d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7) < 0) break;
+
+			var w0 = (d0 << 18) | (d1 << 12) | (d2 << 6) | d3;
+			var w1 = (d4 << 18) | (d5 << 12) | (d6 << 6) | d7;
+
+			var dt = w0 >>> 11;
+			var a = ((w0 & 2047) - 1023) * GYRO_INV_Q_SCALE;
+			var idx = w1 >>> 22;
+			var b = (((w1 >>> 11) & 2047) - 1023) * GYRO_INV_Q_SCALE;
+			var c = ((w1 & 2047) - 1023) * GYRO_INV_Q_SCALE;
+			var largest = Math.sqrt(Math.max(0, 1 - a * a - b * b - c * c));
+
+			var qx, qy, qz, qw;
+			if (idx === 0) { qx = largest; qy = a; qz = b; qw = c; }
+			else if (idx === 1) { qx = a; qy = largest; qz = b; qw = c; }
+			else if (idx === 2) { qx = a; qy = b; qz = largest; qw = c; }
+			else { qx = a; qy = b; qz = c; qw = largest; }
+
+			curT += dt;
+			out[outLen++] = curT;
+			out[outLen++] = qx * 1000;
+			out[outLen++] = qy * 1000;
+			out[outLen++] = qz * 1000;
+			out[outLen++] = qw * 1000;
+		}
+		if (outLen !== out.length) out.length = outLen;
+		return out;
+	}
+
+	function packGyroOrisV3(oris) {
+		if (!Array.isArray(oris) || oris.length === 0) return '';
+		var out = new Array(oris.length);
+		for (var i = 0; i < oris.length; i++) {
+			var p = oris[i];
+			var o0 = Array.isArray(p) ? p[0] : p;
+			var o1 = Array.isArray(p) ? p[1] : p;
+			o0 = (typeof o0 === 'number' && o0 >= 0 && o0 < 24) ? (o0 | 0) : 0;
+			o1 = (typeof o1 === 'number' && o1 >= 0 && o1 < 24) ? (o1 | 0) : 0;
+			out[i] = String.fromCharCode(65 + o0, 65 + o1);
+		}
+		return out.join('');
+	}
+
+	function unpackGyroOrisV3(str) {
+		if (typeof str !== 'string' || str.length < 2) return [];
+		var n = Math.floor(str.length / 2);
+		var out = new Array(n);
+		for (var i = 0; i < n; i++) {
+			var o0 = str.charCodeAt(i * 2) - 65;
+			var o1 = str.charCodeAt(i * 2 + 1) - 65;
+			out[i] = [
+				(o0 >= 0 && o0 < 24) ? o0 : 0,
+				(o1 >= 0 && o1 < 24) ? o1 : 0
+			];
+		}
+		return out;
+	}
+
+	function isPackedGyroV3(obj) {
+		return !!(obj && obj.v === 3 && !Array.isArray(obj.frames) && !Array.isArray(obj.oris));
+	}
+
+	function packGyroRecord(raw) {
+		if (!raw || typeof raw !== 'object') return raw;
+		if (isPackedGyroV3(raw)) return raw;
+		var packed = { v: 3 };
+		var cOri = (typeof raw.centerOri === 'number' ? raw.centerOri : (raw.c || 0)) | 0;
+		var iOri = (typeof raw.initOri === 'number' ? raw.initOri : (raw.i || 0)) | 0;
+		var eOri = (typeof raw.endOri === 'number' ? raw.endOri : (raw.e || 0)) | 0;
+		var inspMs = Math.max(0, Math.round(typeof raw.inspMs === 'number' ? raw.inspMs : (raw.d || 0)));
+		if (cOri) packed.c = cOri;
+		if (iOri) packed.i = iOri;
+		if (eOri) packed.e = eOri;
+		if (inspMs > 0) packed.d = inspMs;
+
+		var oStr = typeof raw.o === 'string' ? raw.o : packGyroOrisV3(raw.oris);
+		if (oStr) packed.o = oStr;
+
+		var fStr = typeof raw.f === 'string' ? raw.f : packGyroFramesV3(raw.frames);
+		if (fStr) packed.f = fStr;
+		return packed;
+	}
+
+	function unpackGyroRecord(raw, skipFrames) {
+		if (!raw || typeof raw !== 'object') return null;
+		if (!isPackedGyroV3(raw)) return raw;
+		return {
+			v: 3,
+			centerOri: raw.c || 0,
+			initOri: raw.i || 0,
+			endOri: raw.e || 0,
+			inspMs: raw.d || 0,
+			oris: unpackGyroOrisV3(raw.o),
+			frames: skipFrames ? null : unpackGyroFramesV3(raw.f)
+		};
+	}
+
+	function makeSolSig(solStr) {
+		var m = String(solStr || '').trim().replace(/\s+/g, ' ');
+		return m ? (m.slice(0, 120) + '#' + m.length) : '';
+	}
+
+	function makeSolveKey(scramble, solStr) {
+		var s = String(scramble || '').trim().replace(/\s+/g, ' ');
+		return s + '||' + makeSolSig(solStr);
+	}
+
+	function indexGyroKey(key, packed) {
+		if (!key || !packed) return;
+		var sep = key.indexOf('||');
+		if (sep >= 0) {
+			var sig = key.slice(sep + 2);
+			if (sig) gyroBySolSig[sig] = packed;
+		}
+	}
+
+	function saveSolveGyro(scramble, solStr, data) {
+		if (!data || !solStr) return;
+		var key = makeSolveKey(scramble, solStr);
+		var packed = packGyroRecord(data);
+		gyroSolveStore[key] = packed;
+		indexGyroKey(key, packed);
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'save_gyro_solve',
+				data: { key: key, data: packed }
+			}, '*');
+		} catch (e) {}
+	}
+
+	function getSolveGyro(scramble, solStr, skipFrames) {
+		if (!solStr) return null;
+		var key = makeSolveKey(scramble, solStr);
+		var raw = gyroSolveStore[key];
+		if (!raw) {
+			var sig = makeSolSig(solStr);
+			if (sig) raw = gyroBySolSig[sig];
+		}
+		return raw ? unpackGyroRecord(raw, skipFrames) : null;
+	}
+
+	function exportAllGyroEntries() {
+		var out = [];
+		for (var k in gyroSolveStore) {
+			if (Object.prototype.hasOwnProperty.call(gyroSolveStore, k) && gyroSolveStore[k]) {
+				out.push([k, packGyroRecord(gyroSolveStore[k])]);
+			}
+		}
+		return out;
+	}
+
+	function importGyroEntries(entries) {
+		if (!Array.isArray(entries) || entries.length === 0) return Promise.resolve(0);
+		var batchMap = {};
+		var count = 0;
+		for (var i = 0; i < entries.length; i++) {
+			var pair = entries[i];
+			if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[0] && pair[1] && typeof pair[1] === 'object') {
+				var packed = packGyroRecord(pair[1]);
+				gyroSolveStore[pair[0]] = packed;
+				indexGyroKey(pair[0], packed);
+				batchMap[pair[0]] = packed;
+				count++;
+			}
+		}
+		if (count === 0) return Promise.resolve(0);
+		emit('gyroStoreUpdated', count);
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function () {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve(count);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(finish, 1200);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'save_gyro_batch',
+					data: { reqId: reqId, map: batchMap }
+				}, '*');
+			} catch (e) {
+				finish();
+			}
+		});
+	}
+
+	function makeInspKey(timeObj) {
+		if (!timeObj) return '';
+		var ts = (typeof timeObj[3] === 'number' && timeObj[3] > 0) ? String(Math.round(timeObj[3])) : '';
+		var scr = String(timeObj[1] || '').trim().replace(/\s+/g, ' ');
+		var ms = (timeObj[0] && typeof timeObj[0][1] === 'number') ? String(Math.round(timeObj[0][1])) : '';
+		if (ts && scr) return ts + '|' + scr.slice(0, 80) + '|' + ms;
+		if (timeObj[4] && timeObj[4][0]) return 's|' + makeSolSig(timeObj[4][0]);
+		return scr ? ('x|' + scr.slice(0, 80) + '|' + ms) : '';
+	}
+
+	function saveSolveInsp(timeObj, inspMs) {
+		if (!timeObj || typeof inspMs !== 'number' || !isFinite(inspMs) || inspMs < 0) return;
+		var ms = Math.round(inspMs);
+		var key = makeInspKey(timeObj);
+		if (!key) return;
+		inspTimeStore[key] = ms;
+		if (timeObj[4] && timeObj[4][0]) {
+			var sSig = makeSolSig(timeObj[4][0]);
+			if (sSig) inspBySolSig[sSig] = ms;
+		}
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'save_insp_solve',
+				data: { key: key, ms: ms }
+			}, '*');
+		} catch (e) {}
+		emit('inspStoreUpdated', 1);
+	}
+
+	function getSolveInsp(timeObj) {
+		if (!timeObj) return -1;
+		var key = makeInspKey(timeObj);
+		if (key && Object.prototype.hasOwnProperty.call(inspTimeStore, key)) {
+			return inspTimeStore[key];
+		}
+		if (timeObj[4] && timeObj[4][0]) {
+			var sSig = makeSolSig(timeObj[4][0]);
+			if (sSig && Object.prototype.hasOwnProperty.call(inspBySolSig, sSig)) {
+				return inspBySolSig[sSig];
+			}
+		}
+		return -1;
+	}
+
+	function exportAllInspEntries() {
+		var out = [];
+		for (var k in inspTimeStore) {
+			if (Object.prototype.hasOwnProperty.call(inspTimeStore, k) && typeof inspTimeStore[k] === 'number') {
+				out.push([k, inspTimeStore[k]]);
+			}
+		}
+		return out;
+	}
+
+	function importInspEntries(entries, returnPromise) {
+		if (!Array.isArray(entries) || !entries.length) {
+			return returnPromise ? Promise.resolve(0) : 0;
+		}
+		var batch = {};
+		var cnt = 0;
+		for (var i = 0; i < entries.length; i++) {
+			var p = entries[i];
+			if (Array.isArray(p) && typeof p[0] === 'string' && p[0] && typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0) {
+				var ms = Math.round(p[1]);
+				inspTimeStore[p[0]] = ms;
+				if (p[0].indexOf('s|') === 0) inspBySolSig[p[0].slice(2)] = ms;
+				batch[p[0]] = ms;
+				cnt++;
+			}
+		}
+		if (cnt === 0) {
+			return returnPromise ? Promise.resolve(0) : 0;
+		}
+		emit('inspStoreUpdated', cnt);
+		if (!returnPromise) {
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'save_insp_batch',
+					data: { map: batch }
+				}, '*');
+			} catch (e) {}
+			return cnt;
+		}
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function () {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve(cnt);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(finish, 1200);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'save_insp_batch',
+					data: { reqId: reqId, map: batch }
+				}, '*');
+			} catch (e) {
+				finish();
+			}
+		});
+	}
+
+	// Native csTimer [?] option help registrar:
+	// csTimer's kernel.js automatically attaches <span class="click opthelp" data="KEY"> [?] </span>
+	// whenever $('strong[data="opt_' + KEY + '"]') exists in the DOM!
+	var optHelpRegistry = {};
+	var optHelpContainer = null;
+
+	function registerOptionHelp(key, title, helpText) {
+		if (!key || !helpText) return;
+		optHelpRegistry[key] = { title: title || key, text: helpText };
+		if (typeof document === 'undefined' || !document.createElement || !document.body) return;
+		if (!optHelpContainer) {
+			optHelpContainer = document.getElementById('cstpp-opt-helps');
+			if (!optHelpContainer) {
+				optHelpContainer = document.createElement('ul');
+				optHelpContainer.id = 'cstpp-opt-helps';
+				optHelpContainer.style.display = 'none';
+				document.body.appendChild(optHelpContainer);
+			}
+		}
+		var existing = null;
+		if (optHelpContainer.querySelector) {
+			existing = optHelpContainer.querySelector('strong[data="opt_' + key + '"]');
+		}
+		if (existing && existing.parentNode) {
+			existing.parentNode.innerHTML = '';
+			var stE = document.createElement('strong');
+			stE.setAttribute('data', 'opt_' + key);
+			stE.textContent = title || key;
+			existing.parentNode.appendChild(stE);
+			existing.parentNode.appendChild(document.createTextNode('. ' + helpText));
+			return;
+		}
+		var li = document.createElement('li');
+		var st = document.createElement('strong');
+		st.setAttribute('data', 'opt_' + key);
+		st.textContent = title || key;
+		li.appendChild(st);
+		li.appendChild(document.createTextNode('. ' + helpText));
+		optHelpContainer.appendChild(li);
+	}
+
+	// Real pre-solve WCA inspection duration tracker + Custom Inspection Time (1..600s)
+	var inspStartWall = 0;
+	var realInspStartCs = 0;
+	var inspActive = false;
+	var inspStartShifted = false;
+	var inspLastRawStart = 0;
+	var inspRawStartAt = 0;
+	var pendingInspMs = -1;
+	var pendingInspExpireTimer = null;
+	var inspCountupRaf = 0;
+	var origTimerStartTimeFn = null;
+
+	function getCsNow() {
+		if (typeof $ !== 'undefined' && typeof $.now === 'function') {
+			return $.now();
+		}
+		if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+			return Math.floor(performance.now());
+		}
+		return Date.now();
+	}
+
+	function getCustomInspectionSec() {
+		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('cstppInsTime', 15) : 15;
+		var n = parseInt(raw, 10);
+		if (!isFinite(n) || n < 1) return 15;
+		if (n > 600) return 600;
+		return n;
+	}
+
+	function getRealInspectionElapsedMs(nowCs) {
+		if (realInspStartCs > 0) {
+			var cur = typeof nowCs === 'number' ? nowCs : getCsNow();
+			return Math.max(0, cur - realInspStartCs);
+		}
+		if (inspStartWall > 0) {
+			return Math.max(0, Date.now() - inspStartWall);
+		}
+		return -1;
+	}
+
+	function clearPendingInspExpireTimer() {
+		if (pendingInspExpireTimer) {
+			clearTimeout(pendingInspExpireTimer);
+			pendingInspExpireTimer = null;
+		}
+	}
+
+	function stopInspCountupOverlay() {
+		if (inspCountupRaf) {
+			if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(inspCountupRaf);
+			else clearTimeout(inspCountupRaf);
+			inspCountupRaf = 0;
+		}
+	}
+
+	function startInspCountupOverlay() {
+		stopInspCountupOverlay();
+		var sec = getCustomInspectionSec();
+		if (sec === 15) return;
+		var useInsProp = (typeof kernel !== 'undefined' && kernel.getProp) ? String(kernel.getProp('useIns', 'n') || 'n') : 'n';
+		if (!/^[ab]p$/.test(useInsProp)) return;
+		if (typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('timeU') === 'n') return;
+		var tick = function () {
+			if (!inspActive) {
+				inspCountupRaf = 0;
+				return;
+			}
+			var elMs = getRealInspectionElapsedMs();
+			if (elMs >= 0 && elMs < sec * 1000) {
+				var targetEl = null;
+				try {
+					var lcd = document.getElementById('lcd');
+					if (lcd) {
+						var spans = lcd.querySelectorAll ? lcd.querySelectorAll('span') : [];
+						if (spans && spans.length) {
+							targetEl = spans[0];
+						} else {
+							targetEl = lcd;
+						}
+					}
+				} catch (e) {}
+				if (targetEl && targetEl.textContent !== undefined) {
+					var curTxt = String(targetEl.textContent || '').trim();
+					if (/^-?\d+$/.test(curTxt)) {
+						var wantTxt = String(Math.floor(elMs / 1000));
+						if (curTxt !== wantTxt) targetEl.textContent = wantTxt;
+					}
+				}
+			}
+			if (typeof requestAnimationFrame === 'function') {
+				inspCountupRaf = requestAnimationFrame(tick);
+			} else {
+				inspCountupRaf = setTimeout(tick, 50);
+			}
+		};
+		if (typeof requestAnimationFrame === 'function') {
+			inspCountupRaf = requestAnimationFrame(tick);
+		} else {
+			inspCountupRaf = setTimeout(tick, 50);
+		}
+	}
+
+	function setPendingInspectionMs(ms) {
+		if (typeof ms === 'number' && isFinite(ms) && ms >= 0) {
+			clearPendingInspExpireTimer();
+			pendingInspMs = Math.round(ms);
+			inspStartWall = 0;
+			realInspStartCs = 0;
+			inspActive = false;
+			inspStartShifted = false;
+			stopInspCountupOverlay();
+		}
+	}
+
+	function clearPendingInspection() {
+		clearPendingInspExpireTimer();
+		stopInspCountupOverlay();
+		pendingInspMs = -1;
+		inspStartWall = 0;
+		realInspStartCs = 0;
+		inspActive = false;
+		inspStartShifted = false;
+	}
+
+	function hasPendingInspection() {
+		return pendingInspMs >= 0;
+	}
+
+	function commitPendingInspection(timeRow) {
+		clearPendingInspExpireTimer();
+		if (pendingInspMs < 0) return -1;
+		var msToSave = pendingInspMs;
+		pendingInspMs = -1;
+		if (timeRow) saveSolveInsp(timeRow, msToSave);
+		return msToSave;
+	}
+
+	var inspAddedArrays = (typeof WeakSet === 'function') ? new WeakSet() : null;
+
+	function isInspInSolveTimeEnabled() {
+		return (typeof kernel !== 'undefined' && kernel.getProp) ? !!kernel.getProp('cstppInspInTime', false) : false;
+	}
+
+	function markInspAddedToTimeArr(timeArr) {
+		if (!Array.isArray(timeArr)) return;
+		if (inspAddedArrays) inspAddedArrays.add(timeArr);
+		else {
+			try { Object.defineProperty(timeArr, '_cstppInspAdded', { value: true, enumerable: false, configurable: true }); } catch (e) {}
+		}
+	}
+
+	function applyInspectionToTimeArr(timeArr) {
+		if (!isInspInSolveTimeEnabled()) return false;
+		if (!Array.isArray(timeArr) || timeArr.length < 2) return false;
+		if (inspAddedArrays ? inspAddedArrays.has(timeArr) : !!timeArr._cstppInspAdded) return false;
+		if (typeof timeArr[1] !== 'number' || !isFinite(timeArr[1]) || timeArr[1] <= 0) return false;
+		if (pendingInspMs <= 0) return false;
+		var addMs = Math.round(pendingInspMs);
+		for (var i = 1; i < timeArr.length; i++) {
+			if (typeof timeArr[i] === 'number' && isFinite(timeArr[i])) {
+				timeArr[i] += addMs;
+			}
+		}
+		markInspAddedToTimeArr(timeArr);
+		return true;
+	}
+
+	function installInspectionTracker() {
+		if (CSTPP._inspTrackerInstalled || typeof kernel === 'undefined' || !kernel.regListener) return;
+		CSTPP._inspTrackerInstalled = true;
+
+		if (typeof kernel.regProp === 'function') {
+			var isRuIns = isRuLocale();
+			registerOptionHelp(
+				'cstppInsTime',
+				isRuIns ? 'Длительность инспекции (сек)' : 'Inspection duration (sec)',
+				isRuIns
+					? 'Задаёт собственную длительность инспекции WCA (от 1 до 600 секунд, по умолчанию 15). Пороги +2 и DNF (N и N+2 сек) и обратный отсчёт автоматически подстраиваются для всех режимов таймера.'
+					: 'Sets a custom WCA inspection duration (1 to 600 seconds, default 15). Automatically adjusts countdown display and +2 / DNF thresholds (N and N+2 sec) across all timer input modes.'
+			);
+			kernel.regProp(
+				'timer',
+				'cstppInsTime',
+				2,
+				isRuIns ? 'Длительность инспекции (сек)' : 'Inspection duration (sec)',
+				[15, 1, 600],
+				1
+			);
+		}
+
+		// Wrap kernel.pushSignal('time', ...) so SmartCube, Virtual Cube, Stackmat, Stackmat Sim & BT timer
+		// add elapsed inspection time to the final recorded solve time when cstppInspInTime is enabled.
+		if (typeof kernel.pushSignal === 'function' && !kernel._cstppPushSignalWrapped) {
+			var origPushSignal = kernel.pushSignal;
+			kernel._cstppPushSignalWrapped = true;
+			kernel.pushSignal = function (sig, val) {
+				if (sig === 'time' && val && isInspInSolveTimeEnabled() && pendingInspMs > 0) {
+					var targetArr = null;
+					if (Array.isArray(val) && typeof val[0] === 'number') {
+						targetArr = val;
+					} else if (Array.isArray(val) && Array.isArray(val[2])) {
+						targetArr = val[2];
+					}
+					if (targetArr && applyInspectionToTimeArr(targetArr)) {
+						if (typeof timer !== 'undefined') {
+							if (typeof timer.curTime === 'function' && timer.curTime() !== targetArr) {
+								timer.curTime(targetArr);
+							}
+							if (typeof timer.hardTime === 'function' &&
+								kernel.getProp && 'sb'.indexOf(String(kernel.getProp('input', '') || '')) !== -1) {
+								timer.hardTime(targetArr[1]);
+							}
+							if (timer.lcd && typeof timer.lcd.fixDisplay === 'function') {
+								try { timer.lcd.fixDisplay(false, true); } catch (e) {}
+							}
+						}
+					}
+				}
+				return origPushSignal.apply(this, arguments);
+			};
+		}
+
+		// Wrap timer.startTime so Custom Inspection Time shifts csTimer's internal 15s reference seamlessly
+		// whether a timer module calls startTime() before status(-3) (keyboard/virtual) or after status(-2/-3) (smartcube/stackmat/bt).
+		if (typeof timer !== 'undefined' && typeof timer.startTime === 'function' && !timer._cstppStartTimeWrapped) {
+			origTimerStartTimeFn = timer.startTime;
+			timer._cstppStartTimeWrapped = true;
+			timer.startTime = function (val) {
+				if (arguments.length > 0 && typeof val === 'number' && isFinite(val)) {
+					var nowCs = getCsNow();
+					inspLastRawStart = val;
+					inspRawStartAt = nowCs;
+					if (inspActive && !inspStartShifted) {
+						var sec = getCustomInspectionSec();
+						var shift = (sec - 15) * 1000;
+						realInspStartCs = val;
+						inspStartShifted = true;
+						if (shift !== 0) {
+							return origTimerStartTimeFn.call(this, val + shift);
+						}
+					}
+				}
+				return origTimerStartTimeFn.apply(this, arguments);
+			};
+		}
+
+		kernel.regListener('cstppInspSt', 'timerStatus', function (sig, st) {
+			var useIns = (typeof timer !== 'undefined' && typeof timer.checkUseIns === 'function')
+				? !!timer.checkUseIns() : false;
+			if (st === -3 || (st === -2 && useIns && !inspActive)) {
+				clearPendingInspExpireTimer();
+				var nowCs = getCsNow();
+				var sec = getCustomInspectionSec();
+				var shift = (sec - 15) * 1000;
+				inspActive = true;
+				inspStartShifted = false;
+				inspStartWall = Date.now();
+				realInspStartCs = nowCs;
+				pendingInspMs = -1;
+				if (origTimerStartTimeFn) {
+					var curSt = origTimerStartTimeFn.call(timer);
+					var justSet = (Math.abs(nowCs - inspRawStartAt) < 80 && Math.abs(curSt - inspLastRawStart) < 10) ||
+						(typeof curSt === 'number' && Math.abs(nowCs - curSt) < 80);
+					if (justSet && typeof curSt === 'number' && isFinite(curSt)) {
+						realInspStartCs = curSt;
+						inspStartShifted = true;
+						if (shift !== 0) {
+							origTimerStartTimeFn.call(timer, curSt + shift);
+						}
+					}
+				}
+				startInspCountupOverlay();
+			} else if (st === -2) {
+				clearPendingInspExpireTimer();
+			} else if (st >= 1) {
+				clearPendingInspExpireTimer();
+				stopInspCountupOverlay();
+				if (pendingInspMs < 0) {
+					var elMs = getRealInspectionElapsedMs();
+					if (elMs >= 0) pendingInspMs = Math.round(elMs);
+				}
+				inspActive = false;
+				inspStartShifted = false;
+				realInspStartCs = 0;
+				inspStartWall = 0;
+			} else if (st === 0) {
+				// Keyboard timer sets status(0) right after populating curTime[1] and right BEFORE calling local pushSignal('time', curTime)
+				if (typeof timer !== 'undefined' && typeof timer.curTime === 'function') {
+					var ct0 = timer.curTime();
+					if (applyInspectionToTimeArr(ct0) && timer.lcd && typeof timer.lcd.renderUtil === 'function') {
+						timer.lcd.renderUtil();
+					}
+				}
+			} else if (st === -1) {
+				stopInspCountupOverlay();
+				inspActive = false;
+				inspStartShifted = false;
+				realInspStartCs = 0;
+				inspStartWall = 0;
+				// If a solve was aborted via Esc (no timestd signal follows), expire stale pendingInspMs cleanly
+				if (pendingInspMs >= 0) {
+					clearPendingInspExpireTimer();
+					pendingInspExpireTimer = setTimeout(function () {
+						pendingInspExpireTimer = null;
+						pendingInspMs = -1;
+					}, 120);
+				}
+			}
+		});
+		kernel.regListener('cstppInspSave', 'timestd', function (sig, val) {
+			clearPendingInspExpireTimer();
+			if (val && pendingInspMs >= 0) {
+				commitPendingInspection(val);
+			} else {
+				pendingInspMs = -1;
+			}
+		});
+	}
+
+	function isRuLocale() {
+		return (typeof LANG_CUR !== 'undefined' && /^ru/i.test(String(LANG_CUR))) ||
+			(typeof kernel !== 'undefined' && kernel.getProp && /^ru/i.test(String(kernel.getProp('lang', '')))) ||
+			(typeof BUTTON_OPTIONS !== 'undefined' && /[а-яё]/i.test(String(BUTTON_OPTIONS)));
+	}
+
+	function getSolvingMethod() {
+		var m = (typeof kernel !== 'undefined' && kernel.getProp) ? String(kernel.getProp('cstppMethod', 'cfop') || 'cfop') : 'cfop';
+		return (m === 'roux' || m === 'zz' || m === 'zb' || m === 'beginner') ? m : 'cfop';
+	}
+
+	function installGlobalMethodAndTagsProps() {
+		if (CSTPP._globalPropsInstalled || typeof kernel === 'undefined' || typeof kernel.regProp !== 'function') return;
+		CSTPP._globalPropsInstalled = true;
+		var isRu = isRuLocale();
+		registerOptionHelp(
+			'cstppMethod',
+			isRu ? 'Метод сборки' : 'Solving method',
+			isRu
+				? 'Выбирает основной метод (CFOP, Roux, ZZ, ZB или Новичковый) для расчёта этапов в левой статистике, в окне реконструкции и в инструменте Algorithm Statistics.'
+				: 'Selects your primary solving method (CFOP, Roux, ZZ, ZB, or Beginner\'s) for left-panel stage splits, CubeDB reconstructions, and Algorithm Statistics.'
+		);
+		kernel.regProp(
+			'kernel',
+			'cstppMethod',
+			1,
+			isRu ? 'Метод сборки (статистика и реконструкции)' : 'Solving method (stats & reconstructions)',
+			[
+				'cfop',
+				['cfop', 'roux', 'zz', 'zb', 'beginner'],
+				isRu ? ['CFOP', 'Roux', 'ZZ', 'ZB', 'Новичковый'] : ['CFOP', 'Roux', 'ZZ', 'ZB', "Beginner's"]
+			],
+			1
+		);
+		registerOptionHelp(
+			'cstppAutoTag',
+			isRu ? 'Авто-теги скипов, X-Cross и Optimal Cross' : 'Auto-tag skips, X-Cross & Optimal Cross',
+			isRu
+				? 'Автоматически добавляет в комментарий к сборке теги скипов (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross и Optimal Cross (если крест собран за оптимальное число ходов STM). Ручные заметки сохраняются.'
+				: 'Automatically appends tags for skips (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross, and Optimal Cross (when the cross matches optimal STM length) to solve comments. Existing notes are preserved.'
+		);
+		kernel.regProp(
+			'kernel',
+			'cstppAutoTag',
+			0,
+			isRu ? 'Авто-теги скипов, X-Cross и Optimal Cross' : 'Auto-tag skips, X-Cross & Optimal Cross',
+			[true],
+			1
+		);
+		registerOptionHelp(
+			'cstppInspInTime',
+			isRu ? 'Добавлять инспекцию ко времени' : 'Include inspection in time',
+			isRu
+				? 'Добавляет фактическое время предынспекции к финальному времени сборки во всех режимах таймера (клавиатура, виртуальный куб, смарткуб, стакмат, Bluetooth-таймер).'
+				: 'Adds the elapsed pre-solve inspection time to the final recorded solve time across all timer modes (keyboard, virtual cube, smartcube, Stackmat, Bluetooth timer).'
+		);
+		kernel.regProp(
+			'kernel',
+			'cstppInspInTime',
+			0,
+			isRu ? 'Добавлять инспекцию ко времени' : 'Include inspection in time',
+			[false],
+			1
+		);
+		if (typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppMethodChg', 'property', function (sig, val) {
+				if (val && val[0] === 'cstppMethod') {
+					emit('solvingMethodChanged', getSolvingMethod());
+				}
+			}, /^cstppMethod$/);
+		}
+	}
+
+	// --- Screen Wake Lock while SmartCube is connected (prevents phone screen timeout) ---
+	var wakeLockSentinel = null;
+	var wakeLockWant = false;
+
+	function requestScreenWakeLock() {
+		wakeLockWant = true;
+		if (wakeLockSentinel) return;
+		if (typeof navigator === 'undefined' || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		try {
+			var p = navigator.wakeLock.request('screen');
+			if (p && typeof p.then === 'function') {
+				p.then(function (sentinel) {
+					if (!wakeLockWant) {
+						try { if (sentinel && sentinel.release) sentinel.release(); } catch (e) {}
+						return;
+					}
+					wakeLockSentinel = sentinel;
+					if (sentinel && sentinel.addEventListener) {
+						sentinel.addEventListener('release', function () {
+							if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+						});
+					}
+				}, function () {});
+			}
+		} catch (e) {}
+	}
+
+	function releaseScreenWakeLock() {
+		wakeLockWant = false;
+		var s = wakeLockSentinel;
+		wakeLockSentinel = null;
+		if (s && typeof s.release === 'function') {
+			try { s.release(); } catch (e) {}
+		}
+	}
+
+	var EXTENSION_PROP_KEYS = [
+		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
+		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
+		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
+		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiGyroReset', 'giiStateReset',
+		'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
+	];
+	var CUSTOM_VRCMP_SET = { beginner: 1, zz: 1, zzline: 1, '3bld': 1 };
+	var CUSTOM_SCRTYPE_SET = { crossprac: 1, xcrossprac: 1, f2lprac: 1 };
+
+	function sanitizePropsForVanilla() {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			var raw = localStorage['properties'];
+			var p = (raw && typeof raw === 'string' && raw.charCodeAt(0) === 123) ? JSON.parse(raw) : {};
+			if (!p || typeof p !== 'object') p = {};
+			var changed = false;
+
+			var snapStr = JSON.stringify(getConfigSnapshot());
+			if (p.cstppCfg !== snapStr) {
+				p.cstppCfg = snapStr;
+				changed = true;
+			}
+
+			if (bootComplete && typeof kernel !== 'undefined' && typeof kernel.getProp === 'function') {
+				var liveVrcMP = String(kernel.getProp('vrcMP', 'n') || 'n');
+				if (CUSTOM_VRCMP_SET[liveVrcMP]) {
+					if (p.cstppVrcMP !== liveVrcMP || p.vrcMP !== 'cfop') {
+						p.cstppVrcMP = liveVrcMP;
+						p.vrcMP = 'cfop';
+						changed = true;
+					}
+				} else if (Object.prototype.hasOwnProperty.call(p, 'cstppVrcMP')) {
+					delete p.cstppVrcMP;
+					changed = true;
+				}
+
+				var liveScrType = String(kernel.getProp('scrType', '333') || '333');
+				if (CUSTOM_SCRTYPE_SET[liveScrType]) {
+					if (p.cstppScrType !== liveScrType || p.scrType !== '333') {
+						p.cstppScrType = liveScrType;
+						p.scrType = '333';
+						changed = true;
+					}
+				} else if (Object.prototype.hasOwnProperty.call(p, 'cstppScrType')) {
+					delete p.cstppScrType;
+					changed = true;
+				}
+
+				var liveStatsrc = String(kernel.getProp('statsrc', 't') || 't');
+				if (liveStatsrc.indexOf('mcstpp_') === 0) {
+					if (p.cstppStatsrc !== liveStatsrc || p.statsrc !== 't') {
+						p.cstppStatsrc = liveStatsrc;
+						p.statsrc = 't';
+						changed = true;
+					}
+				} else if (Object.prototype.hasOwnProperty.call(p, 'cstppStatsrc')) {
+					delete p.cstppStatsrc;
+					changed = true;
+				}
+
+				// Also sanitize per-session options inside sessionData (csTimer stores scrType/vrcMP/statsrc per session!)
+				if (typeof p.sessionData === 'string' && p.sessionData.charCodeAt(0) === 123) {
+					try {
+						var sd = JSON.parse(p.sessionData);
+						if (sd && typeof sd === 'object') {
+							var sdChanged = false;
+							var curSid = String(kernel.getProp('session', 1));
+							for (var sid in sd) {
+								if (!Object.prototype.hasOwnProperty.call(sd, sid)) continue;
+								var sOpt = sd[sid] && sd[sid].opt;
+								if (!sOpt || typeof sOpt !== 'object') continue;
+								if (sOpt.scrType && CUSTOM_SCRTYPE_SET[String(sOpt.scrType)]) {
+									sOpt.cstppScrType = String(sOpt.scrType);
+									sOpt.scrType = '333';
+									sdChanged = true;
+								} else if (sid === curSid && sOpt.cstppScrType && !CUSTOM_SCRTYPE_SET[liveScrType]) {
+									delete sOpt.cstppScrType;
+									sdChanged = true;
+								}
+								if (sOpt.vrcMP && CUSTOM_VRCMP_SET[String(sOpt.vrcMP)]) {
+									sOpt.cstppVrcMP = String(sOpt.vrcMP);
+									sOpt.vrcMP = 'cfop';
+									sdChanged = true;
+								} else if (sid === curSid && sOpt.cstppVrcMP && !CUSTOM_VRCMP_SET[liveVrcMP]) {
+									delete sOpt.cstppVrcMP;
+									sdChanged = true;
+								}
+								if (typeof sOpt.statsrc === 'string' && sOpt.statsrc.indexOf('mcstpp_') === 0) {
+									sOpt.cstppStatsrc = sOpt.statsrc;
+									sOpt.statsrc = 't';
+									sdChanged = true;
+								} else if (sid === curSid && sOpt.cstppStatsrc && liveStatsrc.indexOf('mcstpp_') !== 0) {
+									delete sOpt.cstppStatsrc;
+									sdChanged = true;
+								}
+							}
+							if (sdChanged) {
+								p.sessionData = JSON.stringify(sd);
+								changed = true;
+							}
+						}
+					} catch (eSd) {}
+				}
+			}
+
+			if (changed) {
+				localStorage['properties'] = JSON.stringify(p);
+			}
+		} catch (e) {}
+	}
+
+	function collectExtensionProps() {
+		var out = {};
+		if (typeof kernel !== 'undefined' && typeof kernel.getProp === 'function') {
+			for (var i = 0; i < EXTENSION_PROP_KEYS.length; i++) {
+				var k = EXTENSION_PROP_KEYS[i];
+				var val = kernel.getProp(k);
+				if (val !== undefined) out[k] = val;
+			}
+			var srKeys = ['cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppPartScr', 'cstppInsTime', 'vrcMP'];
+			for (var j = 0; j < srKeys.length; j++) {
+				var srk = 'sr_' + srKeys[j];
+				var srv = kernel.getProp(srk);
+				if (srv !== undefined) out[srk] = srv;
+			}
+			var liveScr = kernel.getProp('scrType');
+			if (liveScr && CUSTOM_SCRTYPE_SET[String(liveScr)]) out.cstppScrType = String(liveScr);
+			var liveStatsrc = kernel.getProp('statsrc');
+			if (typeof liveStatsrc === 'string' && liveStatsrc.indexOf('mcstpp_') === 0) out.cstppStatsrc = liveStatsrc;
+		}
+		return out;
+	}
+
+	function exportExtensionStateEntry() {
+		var snap = getConfigSnapshot();
+		return [{
+			v: 1,
+			version: CSTPP.version,
+			vcube: snap.vcube,
+			props: collectExtensionProps()
+		}];
+	}
+
+	function applyImportedExtensionState(obj) {
+		if (!obj || typeof obj !== 'object') return false;
+		var changedCfg = false;
+		var stateArr = obj['session_cstpp_state'] || obj['session_cstpro_state'];
+		var st = (Array.isArray(stateArr) && stateArr.length > 0 && stateArr[0] && typeof stateArr[0] === 'object')
+			? stateArr[0] : null;
+
+		var rawPropCfg = null;
+		if (obj.properties && typeof obj.properties === 'object' && obj.properties.cstppCfg) {
+			rawPropCfg = obj.properties.cstppCfg;
+		} else if (typeof kernel !== 'undefined' && kernel.getProp) {
+			rawPropCfg = kernel.getProp('cstppCfg', '');
+		}
+		if (rawPropCfg && typeof rawPropCfg === 'string' && rawPropCfg.charCodeAt(0) === 123) {
+			try {
+				mergeIncoming(JSON.parse(rawPropCfg));
+				changedCfg = true;
+			} catch (e) {}
+		}
+		if (st && st.vcube && typeof st.vcube === 'object') {
+			mergeIncoming({ vcube: st.vcube });
+			changedCfg = true;
+		}
+
+		if (st && st.props && typeof st.props === 'object' && typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+			for (var pk in st.props) {
+				if (!Object.prototype.hasOwnProperty.call(st.props, pk)) continue;
+				if (pk === 'cstppScrType' || pk === 'cstppStatsrc') continue;
+				var pv = st.props[pk];
+				if (pv !== undefined) {
+					try { kernel.setProp(pk, pv); } catch (e) {}
+				}
+			}
+			if (st.props.cstppScrType && CUSTOM_SCRTYPE_SET[st.props.cstppScrType]) {
+				try { kernel.setProp('scrType', st.props.cstppScrType); } catch (e) {}
+			}
+			if (st.props.cstppStatsrc && String(st.props.cstppStatsrc).indexOf('mcstpp_') === 0) {
+				try { kernel.setProp('statsrc', st.props.cstppStatsrc); } catch (e) {}
+			}
+		}
+
+		if (changedCfg) {
+			try {
+				if (typeof kernel !== 'undefined' && kernel.setProp) {
+					kernel.setProp('cstppCfg', JSON.stringify(getConfigSnapshot()));
+				}
+			} catch (e) {}
+			emit('config', config, 'all');
+		}
+		sanitizePropsForVanilla();
+		return changedCfg;
+	}
+
+	var restoringSessionMirrors = false;
+
+	function restoreSessionMirroredProps(sid) {
+		if (restoringSessionMirrors || typeof kernel === 'undefined' || !kernel.getProp || !kernel.setProp) return;
+		var rawSd = kernel.getProp('sessionData', '');
+		if (!rawSd || typeof rawSd !== 'string' || rawSd.charCodeAt(0) !== 123) {
+			try {
+				var rawP = typeof localStorage !== 'undefined' && localStorage['properties'];
+				if (rawP && rawP.charCodeAt(0) === 123) rawSd = JSON.parse(rawP).sessionData;
+			} catch (e) {}
+		}
+		if (!rawSd || typeof rawSd !== 'string' || rawSd.charCodeAt(0) !== 123) return;
+		try {
+			var sd = JSON.parse(rawSd);
+			var sOpt = sd && sd[String(sid)] && sd[String(sid)].opt;
+			if (!sOpt || typeof sOpt !== 'object') return;
+			restoringSessionMirrors = true;
+			try {
+				if (sOpt.cstppScrType && CUSTOM_SCRTYPE_SET[String(sOpt.cstppScrType)] &&
+					String(kernel.getProp('scrType', '333')) === '333') {
+					kernel.setProp('scrType', String(sOpt.cstppScrType));
+				}
+				if (sOpt.cstppVrcMP && CUSTOM_VRCMP_SET[String(sOpt.cstppVrcMP)] &&
+					String(kernel.getProp('vrcMP', 'n')) === 'cfop') {
+					kernel.setProp('vrcMP', String(sOpt.cstppVrcMP));
+				}
+				if (typeof sOpt.cstppStatsrc === 'string' && sOpt.cstppStatsrc.indexOf('mcstpp_') === 0 &&
+					String(kernel.getProp('statsrc', 't')) === 't') {
+					kernel.setProp('statsrc', sOpt.cstppStatsrc);
+				}
+			} finally {
+				restoringSessionMirrors = false;
+			}
+		} catch (e) {}
+	}
+
+	function installGyroExportImportHook() {
+		if (CSTPP._gyroExportHookInstalled) return;
+		CSTPP._gyroExportHookInstalled = true;
+
+		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
+			var isRuExp = isRuLocale();
+			registerOptionHelp(
+				'cstppExpGyro',
+				isRuExp ? 'Экспорт записей гироскопа' : 'Export gyroscope recordings',
+				isRuExp
+					? 'Включает в экспорт/синхронизацию csTimer компактные записи гироскопа (v3). Настройки расширения и время инспекции экспортируются всегда и совместимы с обычным csTimer.'
+					: 'Includes compact v3 gyroscope recordings in csTimer Export & Cloud Sync. Extension settings and inspection times are always exported and remain compatible with vanilla csTimer.'
+			);
+			kernel.regProp(
+				'kernel',
+				'cstppExpGyro',
+				0,
+				isRuExp ? 'Включать записи гироскопа в экспорт' : 'Include gyroscope recordings in Export',
+				[true]
+			);
+		}
+
+		if (typeof kernel !== 'undefined' && typeof kernel.setSProps === 'function' && !kernel._cstppSetSPropsWrapped) {
+			kernel._cstppSetSPropsWrapped = true;
+			var origSetSProps = kernel.setSProps;
+			kernel.setSProps = function (val) {
+				if (val && typeof val === 'object') {
+					var patched = Object.assign({}, val);
+					if (patched.cstppScrType && CUSTOM_SCRTYPE_SET[String(patched.cstppScrType)] && (!patched.scrType || patched.scrType === '333')) {
+						patched.scrType = String(patched.cstppScrType);
+					}
+					if (patched.cstppVrcMP && CUSTOM_VRCMP_SET[String(patched.cstppVrcMP)] && (!patched.vrcMP || patched.vrcMP === 'cfop')) {
+						patched.vrcMP = String(patched.cstppVrcMP);
+					}
+					if (typeof patched.cstppStatsrc === 'string' && patched.cstppStatsrc.indexOf('mcstpp_') === 0 && (!patched.statsrc || patched.statsrc === 't')) {
+						patched.statsrc = patched.cstppStatsrc;
+					}
+					return origSetSProps.call(this, patched);
+				}
+				return origSetSProps.apply(this, arguments);
+			};
+		}
+
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppSafeProps', 'property', function (sig, val) {
+				if (val && val[0] === 'session' && bootComplete) {
+					restoreSessionMirroredProps(val[1]);
+				}
+				sanitizePropsForVanilla();
+			}, /^(?:vrcMP|scrType|statsrc|session|sessionData|cstpp)/);
+		}
+
+		if (typeof storage === 'undefined' || !storage) return;
+		if (typeof storage.exportAll === 'function') {
+			var origExportAll = storage.exportAll;
+			storage.exportAll = function () {
+				sanitizePropsForVanilla();
+				return Promise.resolve(origExportAll.apply(this, arguments)).then(function (exportObj) {
+					if (exportObj && typeof exportObj === 'object') {
+						// Always include full extension settings & inspection times under session_* Arrays
+						// so File Export, Google Drive, csTimer Server/WCA sliced sync, AND vanilla csTimer (extension OFF)
+						// all remain 100% compatible!
+						exportObj['session_cstpp_state'] = exportExtensionStateEntry();
+						var inspEntries = exportAllInspEntries();
+						if (inspEntries.length > 0) {
+							exportObj['session_cstpp_insp'] = inspEntries;
+						}
+						if (!kernel.getProp || kernel.getProp('cstppExpGyro', true)) {
+							var entries = exportAllGyroEntries();
+							if (entries.length > 0) {
+								exportObj['session_cstpp_gyro'] = entries;
+							}
+						}
+					}
+					return exportObj;
+				});
+			};
+		}
+		if (typeof storage.importAll === 'function') {
+			var origImportAll = storage.importAll;
+			storage.importAll = function (obj) {
+				var gyroEntries = (obj && Array.isArray(obj['session_cstpp_gyro'])) ? obj['session_cstpp_gyro']
+					: ((obj && Array.isArray(obj['session_cstpro_gyro'])) ? obj['session_cstpro_gyro'] : null);
+				var inspEntries = (obj && Array.isArray(obj['session_cstpp_insp'])) ? obj['session_cstpp_insp']
+					: ((obj && Array.isArray(obj['session_cstpro_insp'])) ? obj['session_cstpro_insp'] : null);
+				var cfgUpdated = applyImportedExtensionState(obj);
+
+				var tasks = [Promise.resolve(origImportAll.apply(this, arguments))];
+				if (cfgUpdated) {
+					tasks.push(saveConfigAsync(getConfigSnapshot()));
+				}
+				if (inspEntries && inspEntries.length > 0) {
+					tasks.push(importInspEntries(inspEntries, true));
+				}
+				if (gyroEntries && gyroEntries.length > 0) {
+					tasks.push(importGyroEntries(gyroEntries));
+				}
+				if (tasks.length === 1) return tasks[0];
+				return Promise.all(tasks).then(function (res) {
+					return res[0];
+				});
+			};
+		}
+	}
+
+	window.addEventListener('message', function (ev) {
+		if (ev.source !== window || !ev.data || !ev.data.__cstppBridge) return;
+		if (ev.data.type === 'config_loaded' && ev.data.data) {
+			// Prefer localStorage['properties'].cstppCfg (set by csTimer Export/Import) over stale chrome.storage.local
+			if (!hasKernelCfgOnBoot) {
+				mergeIncoming(ev.data.data);
+				emit('config', config, 'all');
+			}
+		} else if (ev.data.type === 'gyro_solves_loaded' && ev.data.data && ev.data.data.map) {
+			var incomingMap = ev.data.data.map;
+			var loadedGyroCnt = 0;
+			for (var k in incomingMap) {
+				if (Object.prototype.hasOwnProperty.call(incomingMap, k) && incomingMap[k] && !gyroSolveStore[k]) {
+					gyroSolveStore[k] = incomingMap[k];
+					indexGyroKey(k, incomingMap[k]);
+					loadedGyroCnt++;
+				}
+			}
+			if (loadedGyroCnt > 0) emit('gyroStoreUpdated', loadedGyroCnt);
+		} else if (ev.data.type === 'insp_solves_loaded' && ev.data.data && ev.data.data.map) {
+			var inInsp = ev.data.data.map;
+			var loadedInspCnt = 0;
+			for (var ik in inInsp) {
+				if (Object.prototype.hasOwnProperty.call(inInsp, ik) && typeof inInsp[ik] === 'number' && !Object.prototype.hasOwnProperty.call(inspTimeStore, ik)) {
+					inspTimeStore[ik] = inInsp[ik];
+					if (ik.indexOf('s|') === 0) inspBySolSig[ik.slice(2)] = inInsp[ik];
+					loadedInspCnt++;
+				}
+			}
+			if (loadedInspCnt > 0) emit('inspStoreUpdated', loadedInspCnt);
+		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'config_saved') &&
+			ev.data.data && ev.data.data.reqId) {
+			var fn = pendingBatchResolvers[ev.data.data.reqId];
+			if (fn) fn();
+		} else if (ev.data.type === 'query_cube_battery' && ev.data.data) {
+			handleBatteryQuery(ev.data.data.reqId);
+		} else if (ev.data.type === 'cube_action' && ev.data.data) {
+			handleCubeAction(ev.data.data.reqId, ev.data.data.action);
+		}
+	});
+
+	function parseCssColorRgb(str, fallback) {
+		if (!str || typeof str !== 'string') return fallback;
+		var s = str.trim();
+		var hm = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+		if (hm) {
+			var h = hm[1];
+			if (h.length === 3) {
+				return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+			}
+			return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+		}
+		var rm = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i.exec(s);
+		if (rm) {
+			var a = rm[4] !== undefined ? parseFloat(rm[4]) : 1;
+			if (a < 0.1) return fallback;
+			return [parseInt(rm[1], 10), parseInt(rm[2], 10), parseInt(rm[3], 10)];
+		}
+		return fallback;
+	}
+
+	function rgbToHex(rgb) {
+		function h2(n) {
+			var s = Math.max(0, Math.min(255, Math.round(n))).toString(16);
+			return s.length < 2 ? '0' + s : s;
+		}
+		return '#' + h2(rgb[0]) + h2(rgb[1]) + h2(rgb[2]);
+	}
+
+	function mixRgb(a, b, t) {
+		return [
+			Math.round(a[0] + (b[0] - a[0]) * t),
+			Math.round(a[1] + (b[1] - a[1]) * t),
+			Math.round(a[2] + (b[2] - a[2]) * t)
+		];
+	}
+
+	function rgbLum(rgb) {
+		return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+	}
+
+	function getCsTimerThemeColors() {
+		var getP = (typeof kernel !== 'undefined' && typeof kernel.getProp === 'function')
+			? function (k) { try { return kernel.getProp(k); } catch (e) { return null; } }
+			: function () { return null; };
+
+		var bodyBg = null, bodyFg = null, dlgBg = null, fontFamily = '';
+		try {
+			if (typeof window !== 'undefined' && window.getComputedStyle && typeof document !== 'undefined' && document.body) {
+				var bcs = window.getComputedStyle(document.body);
+				if (bcs) {
+					bodyBg = bcs.backgroundColor;
+					bodyFg = bcs.color;
+					if (bcs.fontFamily) fontFamily = String(bcs.fontFamily);
+				}
+				var dlgEl = document.querySelector && (document.querySelector('.dialog') || document.querySelector('.mywindow'));
+				if (dlgEl) {
+					var dcs = window.getComputedStyle(dlgEl);
+					if (dcs) dlgBg = dcs.backgroundColor;
+				}
+			}
+		} catch (e) {}
+
+		var bgRgb = parseCssColorRgb(getP('col-back') || bodyBg, [0, 34, 51]);
+		var isDark = rgbLum(bgRgb) < 130;
+		var fgRgb = parseCssColorRgb(getP('col-font') || bodyFg, isDark ? [238, 238, 238] : [0, 0, 0]);
+		if (Math.abs(rgbLum(fgRgb) - rgbLum(bgRgb)) < 45) {
+			fgRgb = isDark ? [240, 244, 248] : [17, 24, 39];
+		}
+		var boardRgb = parseCssColorRgb(getP('col-board') || dlgBg, mixRgb(bgRgb, fgRgb, 0.08));
+		var btnRgb = parseCssColorRgb(getP('col-button'), mixRgb(boardRgb, fgRgb, 0.16));
+		var linkRgb = parseCssColorRgb(getP('col-link'), isDark ? [96, 165, 250] : [29, 78, 216]);
+		var logoFgRgb = parseCssColorRgb(getP('col-logo'), [255, 255, 0]);
+		var logoBgRgb = parseCssColorRgb(getP('col-logoback'), [0, 0, 0]);
+		var pbRgb = parseCssColorRgb(getP('col-pbs'), [255, 68, 0]);
+
+		var accentRgb = linkRgb;
+		if (Math.abs(rgbLum(accentRgb) - rgbLum(boardRgb)) < 45) {
+			accentRgb = isDark ? [110, 190, 255] : [29, 78, 216];
+		}
+		var btnTextRgb = rgbLum(btnRgb) < 130 ? [255, 255, 255] : [15, 23, 42];
+		if (Math.abs(rgbLum(logoFgRgb) - rgbLum(logoBgRgb)) < 45) {
+			logoFgRgb = rgbLum(logoBgRgb) < 130 ? [255, 255, 255] : [0, 0, 0];
+		}
+
+		var reconBgRgb = mixRgb(boardRgb, bgRgb, 0.45);
+		var borderRgb = mixRgb(boardRgb, fgRgb, isDark ? 0.30 : 0.36);
+		var mutedRgb = mixRgb(fgRgb, boardRgb, 0.42);
+		var uidesign = String(getP('uidesign') || '');
+		var flatUi = (uidesign === 'ns' || uidesign === 'mtns');
+
+		return {
+			isDark: isDark,
+			flatUi: flatUi,
+			fontFamily: fontFamily,
+			bg: rgbToHex(bgRgb),
+			fg: rgbToHex(fgRgb),
+			board: rgbToHex(boardRgb),
+			reconBg: rgbToHex(reconBgRgb),
+			button: rgbToHex(btnRgb),
+			buttonText: rgbToHex(btnTextRgb),
+			link: rgbToHex(accentRgb),
+			logoFg: rgbToHex(logoFgRgb),
+			logoBg: rgbToHex(logoBgRgb),
+			pb: rgbToHex(pbRgb),
+			border: rgbToHex(borderRgb),
+			muted: rgbToHex(mutedRgb),
+			bgRgb: bgRgb,
+			fgRgb: fgRgb,
+			boardRgb: boardRgb,
+			reconBgRgb: reconBgRgb,
+			buttonRgb: btnRgb,
+			linkRgb: accentRgb,
+			borderRgb: borderRgb,
+			mutedRgb: mutedRgb
+		};
+	}
+
+	/**
+	 * Isolated Native Scramble & SmartCube Progress Renderer (#cstpp-scr-view).
+	 * Keeps csTimer's #scrambleTxt hidden so csTimer+ cannot overwrite or squash SmartCube spans
+	 * and cannot trigger any MutationObserver feedback loop.
+	 */
+	function installNativeScrambleView() {
+		if (CSTPP._scrGuardInstalled) return;
+		var scrDiv = document.getElementById('scrambleDiv');
+		var scrTxt = document.getElementById('scrambleTxt');
+		if (!scrDiv || !scrTxt) return;
+		CSTPP._scrGuardInstalled = true;
+
+		var view = document.createElement('div');
+		view.id = 'cstpp-scr-view';
+		view.className = 'cstpp-scr-view';
+		var inner = document.createElement('div');
+		inner.className = 'cstpp-scr-inner';
+		view.appendChild(inner);
+
+		if (scrTxt.nextSibling) scrDiv.insertBefore(view, scrTxt.nextSibling);
+		else scrDiv.appendChild(view);
+		scrTxt.classList.add('cstpp-scr-hidden');
+
+		var curType = '333';
+		var curLen = 0;
+		var scrfixReceivedThisTurn = false;
+		function resetScrfixFlag() { scrfixReceivedThisTurn = false; }
+
+		// Partial Scrambles (auto-enabled per 1 move by default) with live Draw Scramble sync!
+		var MULTI_SCR_RE = /^r(3(ni)?|23\d+w?|mngf)$/;
+		var RELAY_TYPES = ['222', '333', '444', '555', '666', '777'];
+		var lastPlainScr = '';
+		var partialItems = [];
+		var partialIdx = -1;
+		var partialChunkEls = [];
+		var partialLpEls = [];
+
+		function getPartialChunkSize() {
+			var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('cstppPartScr', '1') : '1';
+			var v = parseInt(raw, 10);
+			return (v === 1 || v === 5 || v === 10 || v === 15) ? v : 0;
+		}
+
+		function escHtmlScr(s) {
+			return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+		}
+
+		function buildPartialItems(type, rawStr, chunkSize) {
+			if (!rawStr || chunkSize <= 0) return [];
+			var trimmed = String(rawStr).trim();
+			if (!trimmed) return [];
+			var items = [];
+
+			// Multi-line numbered scrambles (MBLD r3ni / Relays / Mini Guildford with multi-line Megaminx):
+			// clickable/hoverable per move inside each sub-puzzle!
+			if (MULTI_SCR_RE.test(type || '') && /(?:^|\n)\s*(?:\d+|3oh|pyr|skb|sq1|clk|mgm)\)/.test(trimmed)) {
+				var cubeIdx = 0;
+				var blockRe = /(?:^|\n)\s*(\d+|3oh|pyr|skb|sq1|clk|mgm)\)\s*([\s\S]*?)(?=\n\s*(?:\d+|3oh|pyr|skb|sq1|clk|mgm)\)|$)/g;
+				var bm;
+				while ((bm = blockRe.exec(trimmed)) !== null) {
+					var lbl = bm[1];
+					var body = bm[2].trim();
+					var subType = type.indexOf('r3') === 0
+						? '333'
+						: (type === 'rmngf'
+							? lbl.replace('3oh', '333').padEnd(3, lbl)
+							: (RELAY_TYPES[cubeIdx] || '333'));
+					var subLines = body ? body.split(/\r?\n/) : [];
+					var acc = [];
+					var totalToks = 0;
+					var parsedLines = [];
+					for (var slIdx = 0; slIdx < subLines.length; slIdx++) {
+						var lt = subLines[slIdx].trim().split(/\s+/).filter(Boolean);
+						if (lt.length) {
+							parsedLines.push(lt);
+							totalToks += lt.length;
+						}
+					}
+					var firstInCube = true;
+					for (var pl = 0; pl < parsedLines.length; pl++) {
+						var mToks = parsedLines[pl];
+						for (var ti = 0; ti < mToks.length; ti += chunkSize) {
+							var slice = mToks.slice(ti, ti + chunkSize);
+							for (var s = 0; s < slice.length; s++) acc.push(slice[s]);
+							items.push({
+								text: slice.join(' '),
+								lineIdx: cubeIdx,
+								linePrefix: firstInCube ? (lbl + ') ') : '',
+								subType: subType,
+								prefixStr: acc.join(' '),
+								posInLine: acc.length,
+								totalInLine: totalToks,
+								isEndOfLine: (ti + chunkSize >= mToks.length)
+							});
+							firstInCube = false;
+						}
+					}
+					cubeIdx++;
+				}
+				return items.length >= 2 ? items : [];
+			}
+
+			// Single- or multi-line puzzle scramble (3x3..7x7, Megaminx, Square-1, Clock, etc.)
+			var rawLines = trimmed.split(/\r?\n/);
+			var accAll = [];
+			for (var rli = 0; rli < rawLines.length; rli++) {
+				var lToks = rawLines[rli].trim().split(/\s+/).filter(Boolean);
+				for (var j = 0; j < lToks.length; j += chunkSize) {
+					var sl = lToks.slice(j, j + chunkSize);
+					for (var k = 0; k < sl.length; k++) accAll.push(sl[k]);
+					items.push({
+						text: sl.join(' '),
+						lineIdx: -1,
+						linePrefix: '',
+						subType: type || '333',
+						prefixStr: accAll.join(' '),
+						posInLine: accAll.length,
+						totalInLine: 0,
+						isEndOfLine: (j + chunkSize >= lToks.length) && (rli < rawLines.length - 1)
+					});
+				}
+			}
+			for (var p = 0; p < items.length; p++) items[p].totalInLine = accAll.length;
+			return items.length >= 2 ? items : [];
+		}
+
+		function updateDrawScramble(scrType, scrStr, len) {
+			if (typeof image === 'undefined' || typeof image.draw !== 'function') return false;
+			try {
+				if (document.querySelector) {
+					var toolImg = document.querySelector('#toolsDiv img[src^="data:image/svg+xml"]');
+					if (toolImg && typeof $ === 'function') {
+						try { $(toolImg).off('click'); } catch (e) {}
+					}
+				}
+				return !!image.draw([scrType, scrStr, len || 0], true);
+			} catch (e) {
+				return false;
+			}
+		}
+
+		function applyPartialClassesInPlace() {
+			if (!partialItems.length) return;
+			var hasSel = partialIdx >= 0 && partialIdx < partialItems.length;
+			var selItem = hasSel ? partialItems[partialIdx] : null;
+
+			if (partialChunkEls.length === partialItems.length) {
+				for (var i = 0; i < partialChunkEls.length; i++) {
+					var el = partialChunkEls[i];
+					if (!el || !el.classList) continue;
+					var it = partialItems[i];
+					var sameLine = hasSel && (selItem.lineIdx === -1 || selItem.lineIdx === it.lineIdx);
+					el.classList.remove('is-cur');
+					el.classList.remove('is-prefix');
+					el.classList.remove('is-rest');
+					if (hasSel) {
+						if (i === partialIdx) el.classList.add('is-cur');
+						else if (sameLine && i < partialIdx) el.classList.add('is-prefix');
+						else el.classList.add('is-rest');
+					}
+				}
+				for (var l = 0; l < partialLpEls.length; l++) {
+					var lp = partialLpEls[l];
+					if (!lp || !lp.classList) continue;
+					var lpLine = parseInt(lp.getAttribute('data-line'), 10);
+					if (hasSel && selItem.lineIdx !== lpLine) lp.classList.add('is-rest');
+					else lp.classList.remove('is-rest');
+				}
+				return;
+			}
+			renderPartialHtml();
+		}
+
+		function renderPartialHtml() {
+			if (!partialItems.length) return false;
+			var hasSel = partialIdx >= 0 && partialIdx < partialItems.length;
+			var selItem = hasSel ? partialItems[partialIdx] : null;
+			var isSingleMove = getPartialChunkSize() === 1;
+			var parts = [];
+			for (var i = 0; i < partialItems.length; i++) {
+				var it = partialItems[i];
+				if (it.linePrefix) {
+					var lpCls = 'cstpp-part-lp' + (hasSel && selItem.lineIdx !== it.lineIdx ? ' is-rest' : '');
+					parts.push('<span class="' + lpCls + '" data-line="' + it.lineIdx + '">' + escHtmlScr(it.linePrefix) + '</span>');
+				}
+				var cls = isSingleMove ? 'cstpp-part-chunk is-mv' : 'cstpp-part-chunk';
+				if (hasSel) {
+					var sameLine = (selItem.lineIdx === -1 || selItem.lineIdx === it.lineIdx);
+					if (i === partialIdx) cls += ' is-cur';
+					else if (sameLine && i < partialIdx) cls += ' is-prefix';
+					else cls += ' is-rest';
+				}
+				parts.push('<span class="' + cls + '" data-chunk="' + i + '">' + escHtmlScr(it.text) + '</span>');
+				parts.push(it.isEndOfLine ? '\n' : ' ');
+			}
+			renderHtml(parts.join('').trim());
+			partialChunkEls = inner.querySelectorAll ? Array.prototype.slice.call(inner.querySelectorAll('.cstpp-part-chunk')) : [];
+			partialLpEls = inner.querySelectorAll ? Array.prototype.slice.call(inner.querySelectorAll('.cstpp-part-lp')) : [];
+			return true;
+		}
+
+		function hoverPartialIdx(nextIdx) {
+			if (!partialItems.length) return;
+			var clamped = (nextIdx >= 0 && nextIdx < partialItems.length) ? nextIdx : -1;
+			if (clamped === partialIdx) return;
+			partialIdx = clamped;
+			applyPartialClassesInPlace();
+			if (partialIdx < 0) {
+				updateDrawScramble(curType, lastPlainScr, curLen);
+			} else {
+				var item = partialItems[partialIdx];
+				updateDrawScramble(item.subType, item.prefixStr, curLen);
+			}
+		}
+
+		function renderCurrentScramble(type, rawStr, len, forceKeyM) {
+			lastPlainScr = String(rawStr || '');
+			partialIdx = -1;
+			partialChunkEls = [];
+			partialLpEls = [];
+			var chunkSize = forceKeyM ? 0 : getPartialChunkSize();
+			partialItems = chunkSize > 0 ? buildPartialItems(type, lastPlainScr, chunkSize) : [];
+			if (partialItems.length >= 2) {
+				renderPartialHtml();
+				return;
+			}
+			partialItems = [];
+			renderHtml(formatDisplay(type, lastPlainScr, len, forceKeyM));
+		}
+
+		// Desktop: hover any move -> live-update Draw Scramble; mouseleave -> restore full scramble.
+		// Phone (touch): single tap on a move -> toggle partial scramble (tap same move again to reset);
+		//                1s long-press anywhere on scramble -> copy full scramble (with haptic + toast).
+		var lastTouchViewTs = 0;
+		var suppressNextClickUntil = 0;
+		var touchState = null;
+		var longPressTimer = null;
+
+		function clearLongPressTimer() {
+			if (longPressTimer) {
+				clearTimeout(longPressTimer);
+				longPressTimer = null;
+			}
+		}
+
+		function copyCurrentScrambleText() {
+			var curCopy = (typeof tools !== 'undefined' && tools.getCurScramble) ? tools.getCurScramble() : null;
+			var txt = (curCopy && curCopy[1]) ? String(curCopy[1]).trim() : '';
+			if (!txt) txt = String(lastPlainScr || '').trim();
+			if (!txt) return false;
+			var okMsg = (typeof LGHINT_SCRCOPY !== 'undefined' && LGHINT_SCRCOPY)
+				? LGHINT_SCRCOPY
+				: (isRuLocale() ? 'Скрамбл скопирован' : 'Scramble copied');
+			var notifyCopied = function () {
+				try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(25); } catch (e) {}
+				if (typeof logohint !== 'undefined' && logohint.push) logohint.push(okMsg);
+			};
+			var fallbackExecCopy = function () {
+				try {
+					var ta = document.createElement('textarea');
+					ta.value = txt;
+					ta.setAttribute('readonly', '');
+					ta.style.position = 'fixed';
+					ta.style.opacity = '0';
+					document.body.appendChild(ta);
+					ta.select();
+					if (document.execCommand) document.execCommand('copy');
+					document.body.removeChild(ta);
+					notifyCopied();
+				} catch (e) {}
+			};
+			if (typeof $ !== 'undefined' && typeof $.clipboardCopy === 'function') {
+				try {
+					Promise.resolve($.clipboardCopy(txt)).then(notifyCopied, fallbackExecCopy);
+					return true;
+				} catch (e) {}
+			}
+			if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(txt).then(notifyCopied, fallbackExecCopy);
+				return true;
+			}
+			fallbackExecCopy();
+			return true;
+		}
+
+		function resolveTouchChunkIdx(target, clientX, clientY) {
+			var chunkEl = (target && target.closest) ? target.closest('.cstpp-part-chunk') : null;
+			if (chunkEl) {
+				var ci = parseInt(chunkEl.getAttribute('data-chunk'), 10);
+				if (!isNaN(ci)) return ci;
+			}
+			// On touchscreens, fingers often land on the narrow space between two moves:
+			// snap to the nearest chunk on the same line within 16px horizontally.
+			if (!partialChunkEls.length || typeof clientX !== 'number' || typeof clientY !== 'number') return -1;
+			var bestIdx = -1;
+			var bestDist = 17;
+			for (var i = 0; i < partialChunkEls.length; i++) {
+				var el = partialChunkEls[i];
+				if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+				var r = el.getBoundingClientRect();
+				if (!r || (!r.width && !r.height)) continue;
+				if (clientY < r.top - 8 || clientY > r.bottom + 8) continue;
+				var dx = clientX < r.left ? (r.left - clientX) : (clientX > r.right ? (clientX - r.right) : 0);
+				if (dx < bestDist) {
+					bestDist = dx;
+					bestIdx = i;
+				}
+			}
+			return bestIdx;
+		}
+
+		view.addEventListener('touchstart', function (e) {
+			clearLongPressTimer();
+			lastTouchViewTs = Date.now();
+			if (!e || !e.touches || e.touches.length !== 1) {
+				touchState = null;
+				return;
+			}
+			var touch = e.touches[0];
+			var ci = resolveTouchChunkIdx(e.target, touch.clientX, touch.clientY);
+			var state = {
+				startX: touch.clientX,
+				startY: touch.clientY,
+				chunkIdx: ci,
+				moved: false,
+				longPressed: false
+			};
+			touchState = state;
+			longPressTimer = setTimeout(function () {
+				longPressTimer = null;
+				if (!touchState || touchState !== state || state.moved) return;
+				state.longPressed = true;
+				suppressNextClickUntil = Date.now() + 900;
+				copyCurrentScrambleText();
+			}, 1000);
+		}, { passive: true });
+
+		view.addEventListener('touchmove', function (e) {
+			if (!touchState || !e || !e.touches || e.touches.length !== 1) {
+				clearLongPressTimer();
+				if (touchState) touchState.moved = true;
+				return;
+			}
+			var touch = e.touches[0];
+			var dx = touch.clientX - touchState.startX;
+			var dy = touch.clientY - touchState.startY;
+			if (dx * dx + dy * dy > 144) { // > 12px drag/scroll cancels tap & long-press
+				touchState.moved = true;
+				clearLongPressTimer();
+			}
+		}, { passive: true });
+
+		view.addEventListener('touchend', function () {
+			clearLongPressTimer();
+			lastTouchViewTs = Date.now();
+			var state = touchState;
+			touchState = null;
+			if (!state) return;
+			if (state.longPressed) {
+				suppressNextClickUntil = Date.now() + 700;
+				return;
+			}
+			if (state.moved) return;
+			if (partialItems.length >= 2) {
+				suppressNextClickUntil = Date.now() + 700;
+				if (state.chunkIdx >= 0) {
+					hoverPartialIdx(state.chunkIdx === partialIdx ? -1 : state.chunkIdx);
+				} else if (partialIdx >= 0) {
+					hoverPartialIdx(-1);
+				}
+			}
+		}, { passive: true });
+
+		view.addEventListener('touchcancel', function () {
+			clearLongPressTimer();
+			touchState = null;
+		}, { passive: true });
+
+		// Prevent native mobile browser context menu from interrupting 1s long-press copy on scramble
+		view.addEventListener('contextmenu', function (e) {
+			if (touchState || (Date.now() - lastTouchViewTs) < 1500) {
+				if (e && e.preventDefault) e.preventDefault();
+			}
+		});
+
+		view.addEventListener('mouseover', function (e) {
+			if (partialItems.length < 2) return;
+			if ((Date.now() - lastTouchViewTs) < 650) return;
+			if (e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+			var t = e && e.target;
+			var chunkEl = (t && t.closest) ? t.closest('.cstpp-part-chunk') : null;
+			if (!chunkEl) return;
+			var ci = parseInt(chunkEl.getAttribute('data-chunk'), 10);
+			if (!isNaN(ci)) hoverPartialIdx(ci);
+		});
+		view.addEventListener('mouseleave', function () {
+			if ((Date.now() - lastTouchViewTs) < 650) return;
+			if (partialIdx >= 0) hoverPartialIdx(-1);
+		});
+
+		// Keep native desktop csTimer scramble click behavior (copy / next) intact while skipping touch-handled taps
+		view.addEventListener('click', function () {
+			if (Date.now() < suppressNextClickUntil) return;
+			if (typeof $ === 'function') $(scrTxt).click();
+			else if (scrTxt.click) scrTxt.click();
+		});
+
+		document.addEventListener('keydown', function (e) {
+			if (!partialItems.length || !e || e.ctrlKey || e.metaKey) return;
+			var tgt = e.target;
+			if (tgt && (/^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName || '') || tgt.isContentEditable)) return;
+			if (typeof kernel !== 'undefined' && typeof kernel.isDialogShown === 'function' && kernel.isDialogShown()) return;
+			if (typeof timer !== 'undefined' && timer.status && timer.status() !== -1) return;
+			if (e.code === 'Escape' && partialIdx >= 0) {
+				hoverPartialIdx(-1);
+				return;
+			}
+			if (!e.altKey) return;
+			if (e.code === 'ArrowRight') {
+				e.preventDefault();
+				hoverPartialIdx(partialIdx < 0 ? 0 : Math.min(partialItems.length - 1, partialIdx + 1));
+			} else if (e.code === 'ArrowLeft') {
+				e.preventDefault();
+				hoverPartialIdx(partialIdx <= 0 ? -1 : partialIdx - 1);
+			}
+		});
+
+		if (typeof kernel.regProp === 'function') {
+			var isRuScr = isRuLocale();
+			registerOptionHelp(
+				'cstppPartScr',
+				isRuScr ? 'Частичный скрамбл' : 'Partial scramble',
+				isRuScr
+					? 'При наведении на ход скрамбла (на ПК) или одиночном тапе (на телефоне) показывает состояние куба до этого хода в Draw Scramble. Удержание 1с на телефоне копирует весь скрамбл.'
+					: 'Hovering a scramble move (desktop) or tapping once (mobile) previews the cube state up to that move in Draw Scramble. Holding 1s on mobile copies the full scramble.'
+			);
+			kernel.regProp(
+				'scramble',
+				'cstppPartScr',
+				1,
+				isRuScr ? 'Частичный скрамбл (наведение → Draw Scramble)' : 'Partial scramble (hover → Draw Scramble)',
+				[
+					'1',
+					['1', '5', '10', '15', '0'],
+					isRuScr
+						? ['По 1 ходу', 'По 5 ходов', 'По 10 ходов', 'По 15 ходов', 'Выкл']
+						: ['Per move (1)', '5 moves', '10 moves', '15 moves', 'Off']
+				],
+				1
+			);
+		}
+
+		function syncViewStyles() {
+			// Match csTimer scramble font size, limit, wrap, and cursor properties
+			var sz = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('scrSize', 15) : 15;
+			view.style.fontSize = (sz / 7) + 'em';
+			var scrLim = kernel.getProp('scrLim', false);
+			if (scrLim) view.classList.add('limit');
+			else view.classList.remove('limit');
+
+			var scrClk = kernel.getProp('scrClk', 'c');
+			view.style.cursor = { n: 'default', c: 'copy', '+': 'pointer' }[scrClk] || 'default';
+			view.style.textWrap = kernel.getProp('scrWrap', 'b') === 'b' ? 'balance' : 'unset';
+
+			var origInner = scrTxt.firstElementChild;
+			if (origInner && origInner.style && origInner.style.fontSize) {
+				inner.style.fontSize = origInner.style.fontSize;
+			}
+
+			// Compute exact high-contrast inverted colors for .smrtScrCur (matches original csTimer
+			// AND works cleanly even when csTimer+ forces a dark background over csTimer's light colors)
+			if (typeof window.getComputedStyle === 'function') {
+				try {
+					var csDiv = window.getComputedStyle(scrDiv);
+					var csBody = window.getComputedStyle(document.body);
+					var fgRgb = parseCssColorRgb(csDiv.color, null) || parseCssColorRgb(csBody.color, null) || [0, 0, 0];
+					var bgRgb = parseCssColorRgb(csDiv.backgroundColor, null) || parseCssColorRgb(csBody.backgroundColor, null) || [255, 255, 255];
+					var fgLum = rgbLum(fgRgb) / 255;
+					var bgLum = rgbLum(bgRgb) / 255;
+					var curBg, curFg;
+					if (Math.abs(fgLum - bgLum) > 0.25) {
+						curBg = 'rgb(' + fgRgb[0] + ',' + fgRgb[1] + ',' + fgRgb[2] + ')';
+						curFg = 'rgb(' + bgRgb[0] + ',' + bgRgb[1] + ',' + bgRgb[2] + ')';
+					} else if (bgLum < 0.5) {
+						curBg = '#ffffff';
+						curFg = '#111111';
+					} else {
+						curBg = '#111111';
+						curFg = '#ffffff';
+					}
+					view.style.setProperty('--cstpp-cur-bg', curBg);
+					view.style.setProperty('--cstpp-cur-fg', curFg);
+					if (document.documentElement && document.documentElement.style) {
+						document.documentElement.style.setProperty('--cstpp-cur-bg', curBg);
+						document.documentElement.style.setProperty('--cstpp-cur-fg', curFg);
+					}
+				} catch (e) {}
+			}
+		}
+
+		function renderHtml(html) {
+			// Insert zero-width <wbr> between adjacent smartcube move spans for crisp line wrapping
+			// without adding extra horizontal spacing beyond original csTimer's 0.3em span padding
+			if (typeof html === 'string' && html.indexOf('</span><span') !== -1) {
+				html = html.replace(/<\/span><span/g, '</span><wbr><span');
+			}
+			inner.innerHTML = html || '';
+			setTimeout(syncViewStyles, 0);
+		}
+
+		function formatDisplay(type, rawStr, len, forceKeyM) {
+			if (typeof scramble !== 'undefined' && typeof scramble.scrStd === 'function') {
+				try {
+					return scramble.scrStd(type, rawStr, len || 0, true, !!forceKeyM);
+				} catch (e) {}
+			}
+			return String(rawStr || '');
+		}
+
+		function onSignal(sig, val) {
+			if (sig === 'scrambling') {
+				scrfixReceivedThisTurn = false;
+				inner.textContent = (typeof SCRAMBLE_SCRAMBLING !== 'undefined' ? SCRAMBLE_SCRAMBLING : 'Scrambling') + '...';
+				return;
+			}
+			if (sig === 'scramble' || sig === 'scrambleX') {
+				if (!val || val[0] === '-') {
+					scrfixReceivedThisTurn = false;
+					inner.innerHTML = '';
+					return;
+				}
+				curType = val[0] || curType;
+				curLen = val[2] || 0;
+				lastPlainScr = String(val[1] || '');
+				// If csTimer's giiker listener synchronously pushed 'scrfix' during this very 'scramble'
+				// dispatch (highlighting move #1), do NOT overwrite the highlighted spans with plain text!
+				if (scrfixReceivedThisTurn) {
+					scrfixReceivedThisTurn = false;
+					return;
+				}
+				renderCurrentScramble(curType, val[1] || '', curLen, false);
+			} else if (sig === 'scrfix') {
+				if (!val) return;
+				var valStr = String(val);
+				var isSmartHighlight = (valStr.indexOf('smrtScr') !== -1);
+				if (!isSmartHighlight) {
+					scrfixReceivedThisTurn = false;
+					var curPlain = (typeof tools !== 'undefined' && tools.getCurScramble && tools.getCurScramble()) || null;
+					var plainText = (curPlain && curPlain[1]) ? curPlain[1] : valStr.replace(/<[^>]*>/g, '');
+					renderCurrentScramble(curPlain ? curPlain[0] : curType, plainText, curPlain ? curPlain[2] : curLen, false);
+					return;
+				}
+				scrfixReceivedThisTurn = true;
+				partialItems = [];
+				partialChunkEls = [];
+				partialLpEls = [];
+				partialIdx = -1;
+				Promise.resolve().then(resetScrfixFlag);
+				renderHtml(formatDisplay(curType, val, curLen, true));
+			} else if (sig === 'property') {
+				syncViewStyles();
+				if (val && (val[0] === 'scrKeyM' || val[0] === 'cstppPartScr' || val[0] === 'input') &&
+					typeof tools !== 'undefined' && tools.getCurScramble) {
+					var cur = tools.getCurScramble();
+					var switchingAwayFromBt = (val[0] === 'input' && kernel.getProp('input', 't') !== 'g');
+					if (cur && cur[1] && (switchingAwayFromBt || inner.innerHTML.indexOf('smrtScr') === -1)) {
+						scrfixReceivedThisTurn = false;
+						renderCurrentScramble(cur[0], cur[1], cur[2], false);
+					}
+				}
+			}
+		}
+
+		kernel.regListener('cstppScrView', 'scramble', onSignal);
+		kernel.regListener('cstppScrViewX', 'scrambleX', onSignal);
+		kernel.regListener('cstppScrViewF', 'scrfix', onSignal);
+		kernel.regListener('cstppScrViewG', 'scrambling', onSignal);
+		kernel.regListener('cstppScrViewP', 'property', onSignal, /^(?:scr(?:Size|ASize|Mono|Lim|Align|Wrap|KeyM|Clk)|cstppPartScr|input|col-font|col-board|col-back|color|uidesign)$/);
+		kernel.regListener('cstppScrViewSt', 'timerStatus', function (sig, st) {
+			if (st !== -1 && partialIdx >= 0) hoverPartialIdx(-1);
+		});
+		on('deviceDisconnected', function () {
+			scrfixReceivedThisTurn = false;
+			if (typeof tools !== 'undefined' && tools.getCurScramble) {
+				var curD = tools.getCurScramble();
+				if (curD && curD[1]) renderCurrentScramble(curD[0], curD[1], curD[2], false);
+			}
+		});
+
+		// Hydrate initial scramble immediately on load (preserve active SmartCube highlights if present)
+		var origInner = scrTxt.firstElementChild;
+		if (origInner && origInner.innerHTML && origInner.innerHTML.indexOf('smrtScr') !== -1) {
+			renderHtml(origInner.innerHTML);
+		} else {
+			var initScr = (typeof tools !== 'undefined' && tools.getCurScramble) ? tools.getCurScramble() : null;
+			if (initScr && initScr[1]) {
+				curType = initScr[0];
+				curLen = initScr[2] || 0;
+				renderCurrentScramble(curType, initScr[1], curLen, false);
+			} else if (origInner && origInner.innerHTML) {
+				renderHtml(origInner.innerHTML);
+			} else {
+				syncViewStyles();
+			}
+		}
+
+		CSTPP.partialScramble = {
+			buildPartialItems: buildPartialItems,
+			hoverIdx: hoverPartialIdx,
+			getState: function () { return { idx: partialIdx, items: partialItems.slice() }; }
+		};
+		// One delayed style sync in case csTimer+ finishes applying its dark theme slightly after document_idle
+		setTimeout(syncViewStyles, 250);
+	}
+
+	function isCsTimerLoaded() {
+		return (
+			typeof window.$ === 'function' &&
+			typeof window.kernel === 'object' && window.kernel && typeof window.kernel.getProp === 'function' &&
+			typeof window.timer === 'object' && window.timer &&
+			typeof window.tools === 'object' && window.tools &&
+			typeof window.scrMgr === 'object' && window.scrMgr &&
+			typeof window.cubeutil === 'object' && window.cubeutil &&
+			typeof window.mathlib === 'object' && window.mathlib &&
+			typeof window.scrdata !== 'undefined' &&
+			!!document.getElementById('scrambleDiv')
+		);
+	}
+
+	function onReady(fn) {
+		if (csTimerReady) {
+			try { fn(); } catch (e) { console.error('[csTimer++] ready hook error:', e); }
+		} else {
+			readyQueue.push(fn);
+		}
+	}
+
+	/**
+	 * Enhanced SmartCube Scramble Progress (scrHinter):
+	 * Fixes csTimer's limitation where partial/wrong quarter-turns only updated move #0 (`next == 0 && i == 0`).
+	 * Now works on ANY move in the scramble (and recovery moves): e.g. on `B2`, turning `B'` immediately
+	 * updates the highlighted move to `B'`; turning `B` updates it to `B`; turning `B'` on `B` shows `B2`.
+	 */
+	function installSmartScrHinterFix() {
+		if (CSTPP._scrHinterFixed || typeof scrHinter === 'undefined' || !scrHinter.setScramble || !scrHinter.checkState) {
+			return;
+		}
+		CSTPP._scrHinterFixed = true;
+
+		var CubieCube = mathlib.CubieCube;
+		var origSetScramble = scrHinter.setScramble;
+		var rawScr = [];
+		var rawScrTxt = null;
+		var genState = null;
+		var genScr = null;
+		var scrState = new CubieCube();
+		var rawScrValid = true;
+
+		function parseLocalScramble(scr) {
+			rawScrTxt = scr;
+			var conj = cubeutil.getConjMoves(scr || '');
+			var parsed = cubeutil.parseScramble(conj, 'URFDLB');
+			rawScr = parsed.slice();
+			genState = null;
+			genScr = null;
+			rawScrValid = true;
+
+			scrState = new CubieCube();
+			for (var i = 0; i < parsed.length; i++) {
+				var m = parsed[i][0] * 3 + parsed[i][2] - 1;
+				if (m < 0 || m >= 18) {
+					rawScrValid = false;
+					continue;
+				}
+				scrState.selfMoveStr('URFDLB'.charAt(parsed[i][0]) + " 2'".charAt(parsed[i][2] - 1));
+			}
+		}
+
+		function checkInSeq(state, gen, seq, puzzle) {
+			var c = new CubieCube();
+			var d = new CubieCube();
+			if (gen) c.init(gen.ca, gen.ea);
+			var is222 = puzzle == '222';
+			var next = 99;
+			if (cubeutil.cubiesMatch(c, state, is222)) {
+				next = 0;
+			}
+			var pow = 3;
+			for (var i = 0; i < seq.length; i++) {
+				var a = seq[i][0] * 3;
+				if (seq[i][0] < 0 || seq[i][0] > 5) return null;
+				for (pow = 0; pow < 3; pow++) {
+					CubieCube.CubeMult(c, CubieCube.moveCube[a + pow], d);
+					if (cubeutil.cubiesMatch(d, state, is222)) {
+						next = (pow == seq[i][2] - 1) ? i + 1 : i;
+						break;
+					}
+				}
+				if (next == i) break;
+				var m = seq[i][0] * 3 + seq[i][2] - 1;
+				if (m < 0 || m >= 18) return null;
+				CubieCube.CubeMult(c, CubieCube.moveCube[m], d);
+				c.init(d.ca, d.ea);
+			}
+			if (next == 99) return null;
+
+			var ret = [];
+			for (var j = 0; j < seq.length; j++) {
+				var mv = seq[j];
+				// Dynamically display remaining quarter-turn(s) on ANY move (e.g. B2 after B' -> B')
+				if (j == next && pow < 3) {
+					mv = [mv[0], mv[1], (mv[2] - pow + 7) % 4];
+				}
+				if (j == next) ret.push(':');
+				ret.push('URFDLB'.charAt(mv[0]) + [null, '', '2', "'"][mv[2]]);
+				if (j == next) ret.push(':');
+			}
+			return cubeutil.getConjMoves(ret.join(' '), true);
+		}
+
+		function partToHtml(part, cls) {
+			if (!part) return '';
+			var moves = part.split(' ');
+			var out = '';
+			for (var i = 0; i < moves.length; i++) {
+				var t = moves[i].trim();
+				if (t) out += "<span class='" + cls + "'>" + t + "</span>";
+			}
+			return out;
+		}
+
+		function scrToHtml(scrTxt) {
+			var isScrambled = scrTxt.indexOf(':') === -1;
+			var parts = scrTxt.split(':', 3);
+			for (var i = 0; i < parts.length; i++) parts[i] = parts[i].trim();
+			if (isScrambled) {
+				return partToHtml(parts[0], 'smrtScrAct') + "<span class='smrtScrMrk'>&#x2713;</span>";
+			}
+			return partToHtml(parts[0], 'smrtScrDim') +
+				partToHtml(parts[1], 'smrtScrCur') +
+				partToHtml(parts[2], 'smrtScrAct');
+		}
+
+		scrHinter.setScramble = function (scr) {
+			parseLocalScramble(scr);
+			return origSetScramble.apply(this, arguments);
+		};
+
+		scrHinter.checkState = function (state, puzzle) {
+			var smSt = (CSTPP.smartCube && CSTPP.smartCube.stackmatSim && CSTPP.smartCube.stackmatSim.getState)
+				? CSTPP.smartCube.stackmatSim.getState() : 'idle';
+			if (smSt === 'solving' || smSt === 'solved_wait_table') return;
+			if (!state || !rawScrTxt || !rawScrValid ||
+				typeof GiikerCube === 'undefined' || !GiikerCube.isConnected || !GiikerCube.isConnected() ||
+				tools.getCurPuzzle() != puzzle || timer.getCurTime() != 0 || timer.status() > 0) {
+				return;
+			}
+			// Always prefer matching the original scramble first so undoing a wrong move (e.g. R -> R')
+			// immediately restores the original scramble even if recovery genScr started with R'
+			var toMoveRaw = checkInSeq(state, null, rawScr, puzzle);
+			if (toMoveRaw != null) {
+				genState = null;
+				genScr = null;
+				kernel.pushSignal('scrfix', scrToHtml(toMoveRaw));
+				return;
+			}
+			var toMoveFix = genState ? checkInSeq(state, genState, genScr, puzzle) : null;
+			if (toMoveFix == null && typeof scramble_333 !== 'undefined' && scramble_333.genFacelet) {
+				genState = new CubieCube();
+				genState.init(state.ca, state.ea);
+				var stateInv = new CubieCube();
+				stateInv.invFrom(state);
+				var toSolve = new CubieCube();
+				CubieCube.CubeMult(stateInv, scrState, toSolve);
+				var gen = scramble_333.genFacelet(toSolve.toFaceCube());
+				genScr = cubeutil.parseScramble(gen, 'URFDLB');
+				toMoveFix = checkInSeq(state, genState, genScr, puzzle);
+			}
+			if (toMoveFix != null) {
+				kernel.pushSignal('scrfix', scrToHtml(toMoveFix));
+			}
+		};
+
+		// Hydrate current scramble already loaded before extension init
+		var initScr = (typeof tools !== 'undefined' && tools.getCurScramble) ? tools.getCurScramble() : null;
+		if (initScr && initScr[1] && /^(222|333)$/.test(tools.puzzleType(initScr[0]))) {
+			parseLocalScramble(initScr[1]);
+		}
+	}
+
+	var cubeBatState = {
+		connected: false,
+		level: null,
+		name: ''
+	};
+	var batInitPollTimer = null;
+
+	function cleanCubeName(name) {
+		return name ? String(name).replace(/\*+$/, '').trim() : '';
+	}
+
+	function parseBatteryPayload(val, fallbackName) {
+		var lvl = null;
+		var nm = cleanCubeName(fallbackName);
+		// In csTimer cube drivers, 0 is the uninitialized "unknown" sentinel (shown as "??%"),
+		// never a real powered-on battery reading. Accept strictly 1..100%.
+		if (Array.isArray(val)) {
+			if (typeof val[0] === 'number' && isFinite(val[0]) && val[0] > 0 && val[0] <= 100) {
+				lvl = Math.round(val[0]);
+			}
+			if (val[1]) nm = cleanCubeName(val[1]);
+		} else if (typeof val === 'number' && isFinite(val) && val > 0 && val <= 100) {
+			lvl = Math.round(val);
+		}
+		return { level: lvl, name: nm };
+	}
+
+	function buildPopupPayload(onCsTimerFlag) {
+		var onCs = onCsTimerFlag !== false;
+		var conn = onCs && !!cubeBatState.connected;
+		return {
+			onCsTimer: onCs,
+			connected: conn,
+			level: (conn && cubeBatState.level > 0) ? cubeBatState.level : null,
+			name: conn ? cubeBatState.name : '',
+			isRu: isRuLocale(),
+			version: CSTPP.version,
+			theme: onCs ? getCsTimerThemeColors() : null
+		};
+	}
+
+	function pushCubeBatteryState(onCsTimerFlag) {
+		if (cubeBatState.connected && onCsTimerFlag !== false) requestScreenWakeLock();
+		else releaseScreenWakeLock();
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'cube_battery_state',
+				data: buildPopupPayload(onCsTimerFlag)
+			}, '*');
+		} catch (e) {}
+	}
+
+	function setCubeDisconnected(leavingPage) {
+		if (batInitPollTimer) { clearTimeout(batInitPollTimer); batInitPollTimer = null; }
+		var wasConn = cubeBatState.connected || cubeBatState.level !== null || !!cubeBatState.name;
+		cubeBatState.connected = false;
+		cubeBatState.level = null;
+		cubeBatState.name = '';
+		if (leavingPage) {
+			pushCubeBatteryState(false);
+		} else if (wasConn) {
+			pushCubeBatteryState(true);
+		}
+	}
+
+	function pollLiveCubeBattery(cb) {
+		var isConn = (typeof GiikerCube !== 'undefined' && typeof GiikerCube.isConnected === 'function')
+			? !!GiikerCube.isConnected() : cubeBatState.connected;
+		if (!isConn) {
+			setCubeDisconnected();
+			if (cb) cb();
+			return;
+		}
+		var cube = (typeof GiikerCube !== 'undefined' && typeof GiikerCube.getCube === 'function')
+			? GiikerCube.getCube() : null;
+		if (!cube || typeof cube.getBatteryLevel !== 'function') {
+			if (cb) cb();
+			return;
+		}
+		var settled = false;
+		var finish = function () {
+			if (settled) return;
+			settled = true;
+			if (cb) cb();
+		};
+		setTimeout(finish, 1150);
+		try {
+			Promise.resolve(cube.getBatteryLevel()).then(function (val) {
+				if (typeof GiikerCube !== 'undefined' && GiikerCube.isConnected && !GiikerCube.isConnected()) {
+					setCubeDisconnected();
+					finish();
+					return;
+				}
+				var parsed = parseBatteryPayload(val, cubeBatState.name);
+				cubeBatState.connected = true;
+				if (parsed.level !== null) {
+					cubeBatState.level = parsed.level;
+					if (batInitPollTimer) { clearTimeout(batInitPollTimer); batInitPollTimer = null; }
+				}
+				if (parsed.name) cubeBatState.name = parsed.name;
+				pushCubeBatteryState();
+				finish();
+			}, finish);
+		} catch (e) {
+			finish();
+		}
+	}
+
+	function handleBatteryQuery(reqId) {
+		pollLiveCubeBattery(function () {
+			try {
+				var payload = buildPopupPayload(true);
+				payload.reqId = reqId;
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'cube_battery_reply',
+					data: payload
+				}, '*');
+			} catch (e) {}
+		});
+	}
+
+	function handleCubeAction(reqId, action) {
+		var ok = false;
+		try {
+			if (action === 'reset_gyro') {
+				if (CSTPP.smartCube && typeof CSTPP.smartCube.resetGyro === 'function') {
+					ok = !!CSTPP.smartCube.resetGyro('popup');
+				}
+			} else if (action === 'reset_state') {
+				if (CSTPP.smartCube && typeof CSTPP.smartCube.resetState === 'function') {
+					ok = !!CSTPP.smartCube.resetState('popup');
+				} else if (typeof giikerutil !== 'undefined') {
+					if (giikerutil.reSync) giikerutil.reSync();
+					if (giikerutil.markSolved) giikerutil.markSolved();
+					emit('cubeSolvedReset', 'popup');
+					ok = true;
+				}
+			} else if (action === 'connect_cube') {
+				if (typeof kernel !== 'undefined' && kernel.getProp && kernel.setProp && kernel.getProp('input') !== 'g') {
+					kernel.setProp('input', 'g');
+					ok = true;
+				} else if (typeof timer !== 'undefined' && timer.giiker && typeof timer.giiker.setEnable === 'function') {
+					timer.giiker.setEnable('g');
+					ok = true;
+				} else if (typeof giikerutil !== 'undefined' && typeof giikerutil.init === 'function') {
+					try { giikerutil.init(); } catch (e) {}
+					ok = true;
+				}
+			} else if (action === 'open_options') {
+				var optBtn = document.querySelector && document.querySelector('#leftbar .c1');
+				if (optBtn) {
+					if (typeof $ === 'function') $(optBtn).click();
+					else if (optBtn.click) optBtn.click();
+					ok = true;
+				}
+			}
+		} catch (e) {}
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'cube_action_reply',
+				data: { reqId: reqId, ok: ok, action: action }
+			}, '*');
+		} catch (e) {}
+	}
+
+	function installCubeBatteryTracker() {
+		if (CSTPP._batTrackerInstalled) return;
+		CSTPP._batTrackerInstalled = true;
+
+		if (typeof giikerutil !== 'undefined' && typeof giikerutil.updateBattery === 'function') {
+			var origUpdBat = giikerutil.updateBattery;
+			giikerutil.updateBattery = function (val) {
+				var parsed = parseBatteryPayload(val, cubeBatState.name);
+				var isConn = (typeof GiikerCube === 'undefined' || !GiikerCube.isConnected || GiikerCube.isConnected());
+				if (isConn) {
+					cubeBatState.connected = true;
+					if (parsed.level !== null) {
+						cubeBatState.level = parsed.level;
+						if (batInitPollTimer) { clearTimeout(batInitPollTimer); batInitPollTimer = null; }
+					}
+					if (parsed.name) cubeBatState.name = parsed.name;
+					pushCubeBatteryState();
+				}
+				return origUpdBat.apply(this, arguments);
+			};
+		}
+
+		if (typeof GiikerCube !== 'undefined') {
+			if (typeof GiikerCube.callback === 'function') {
+				var origBatCb = GiikerCube.callback;
+				GiikerCube.callback = function (facelet, prevMoves, lastTs, hardware, puzzle) {
+					var nm = cleanCubeName(hardware);
+					var changed = !cubeBatState.connected || (nm && nm !== cubeBatState.name);
+					if (changed) {
+						cubeBatState.connected = true;
+						if (nm) cubeBatState.name = nm;
+						pushCubeBatteryState();
+						if (cubeBatState.level === null && !batInitPollTimer) {
+							batInitPollTimer = setTimeout(function () {
+								batInitPollTimer = null;
+								if (cubeBatState.connected && cubeBatState.level === null) {
+									pollLiveCubeBattery();
+								}
+							}, 900);
+						}
+					}
+					return origBatCb.apply(this, arguments);
+				};
+			}
+			if (typeof GiikerCube.stop === 'function') {
+				var origStop = GiikerCube.stop;
+				GiikerCube.stop = function () {
+					setCubeDisconnected();
+					return origStop.apply(this, arguments);
+				};
+			}
+			if (typeof GiikerCube.onDisconnect === 'function') {
+				var origOnDisc = GiikerCube.onDisconnect;
+				GiikerCube.onDisconnect = function () {
+					setCubeDisconnected();
+					return origOnDisc.apply(this, arguments);
+				};
+			}
+		}
+
+		on('deviceDisconnected', function () { setCubeDisconnected(false); });
+		window.addEventListener('pagehide', function () { setCubeDisconnected(true); });
+		window.addEventListener('pageshow', function () { pushCubeBatteryState(true); });
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppPopupTheme', 'property', function () {
+				setTimeout(function () { pushCubeBatteryState(true); }, 20);
+			}, /^(?:col-|color$|uidesign$|font$|lang$)/);
+		}
+		if (typeof document !== 'undefined' && document.addEventListener) {
+			document.addEventListener('visibilitychange', function () {
+				if (document.visibilityState === 'visible' && cubeBatState.connected) {
+					requestScreenWakeLock();
+				}
+			});
+		}
+	}
+
+	function flushReady() {
+		if (csTimerReady) return;
+		csTimerReady = true;
+		loadFromKernelProp();
+		try { window.postMessage({ __cstppBridge: true, type: 'request_config' }, '*'); } catch (e) {}
+		installGlobalMethodAndTagsProps();
+		installInspectionTracker();
+		installNativeScrambleView();
+		installSmartScrHinterFix();
+		installGyroExportImportHook();
+		installCubeBatteryTracker();
+		var q = readyQueue.slice();
+		readyQueue = [];
+		for (var i = 0; i < q.length; i++) {
+			try { q[i](); } catch (e) { console.error('[csTimer++] module init error:', e); }
+		}
+		bootComplete = true;
+		sanitizePropsForVanilla();
+		pushCubeBatteryState(true);
+	}
+
+	var CSTPP = {
+		_initialized: true,
+		version: '1.0.0',
+		DEFAULT_VCUBE_BINDINGS: DEFAULT_VCUBE_BINDINGS,
+		normalizeVcubeMoveName: normalizeVcubeMoveName,
+		normalizeVcubeBindings: normalizeVcubeBindings,
+		getCsTimerThemeColors: getCsTimerThemeColors,
+		colorUtils: {
+			parseRgb: parseCssColorRgb,
+			rgbToHex: rgbToHex,
+			mixRgb: mixRgb,
+			rgbLum: rgbLum
+		},
+		isRuLocale: isRuLocale,
+		getSolvingMethod: getSolvingMethod,
+		getCustomInspectionSec: getCustomInspectionSec,
+		isInspInSolveTimeEnabled: isInspInSolveTimeEnabled,
+		markInspAddedToTimeArr: markInspAddedToTimeArr,
+		getRealInspectionElapsedMs: getRealInspectionElapsedMs,
+		clearPendingInspection: clearPendingInspection,
+		registerOptionHelp: registerOptionHelp,
+		getOptionHelpRegistry: function () { return optHelpRegistry; },
+		isWakeLockActive: function () { return !!wakeLockSentinel || !!wakeLockWant; },
+		onReady: onReady,
+		on: on,
+		emit: emit,
+		getConfig: function () { return config; },
+		updateConfig: updateConfig,
+		exportExtensionStateEntry: exportExtensionStateEntry,
+		sanitizePropsForVanilla: sanitizePropsForVanilla,
+		packGyroRecord: packGyroRecord,
+		unpackGyroRecord: unpackGyroRecord,
+		saveSolveGyro: saveSolveGyro,
+		getSolveGyro: getSolveGyro,
+		exportAllGyroEntries: exportAllGyroEntries,
+		importGyroEntries: importGyroEntries,
+		saveSolveInsp: saveSolveInsp,
+		getSolveInsp: getSolveInsp,
+		setPendingInspectionMs: setPendingInspectionMs,
+		hasPendingInspection: hasPendingInspection,
+		commitPendingInspection: commitPendingInspection,
+		exportAllInspEntries: exportAllInspEntries,
+		importInspEntries: importInspEntries,
+		getCubeBatteryState: function () {
+			return {
+				onCsTimer: true,
+				connected: !!cubeBatState.connected,
+				level: cubeBatState.connected ? cubeBatState.level : null,
+				name: cubeBatState.connected ? cubeBatState.name : ''
+			};
+		},
+		emitGyro: function (quat) { emit('gyro', quat); }
+	};
+
+	window.__CSTIMER_PP__ = CSTPP;
+
+	(function waitLoop(tries) {
+		if (isCsTimerLoaded()) {
+			window.$(function () { setTimeout(flushReady, 30); });
+			return;
+		}
+		if (tries > 300) return;
+		setTimeout(function () { waitLoop(tries + 1); }, 50);
+	})(0);
+})();

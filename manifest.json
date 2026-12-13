@@ -1,0 +1,69 @@
+{
+  "manifest_version": 3,
+  "name": "csTimer++",
+  "short_name": "csTimer++",
+  "version": "1.0.0",
+  "description": "adds some stuff",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9M6K3HdUQePG2bWh4M8KToMi5BBb6u5cuKLoTEq0rbZa2asUlmHvu3wi5W54oKnN47Hn3hN9+s/5cYiFh76c9v6IohL03dWTjZDUZ4uCblrUUZtw6jFk0y+Bj3i0DdWJJAgaaAQhKnt0Laq+VM2g+sbIBJCkGNRLK9kY9xfJ30F1b+P4BqIqMHLMzayfnEKV2Q9nAspcxZeSOe69twa1YW8iDsahFNi9MByAJIArOgsqvK8T+DE9MTzY72RDgwZUNFN8QxO/jc3d1Cmi6rm7WwFTMqZ8A6C2I9rpFZH4dVW2Eb8tEA8RsRLa32WSY8kcnxtj4sCxCVWE1EggOlEyHQIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "csTimer++",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://cstimer.net/*",
+        "https://www.cstimer.net/*",
+        "http://cstimer.net/*",
+        "http://www.cstimer.net/*"
+      ],
+      "js": [
+        "content/storage-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://cstimer.net/*",
+        "https://www.cstimer.net/*",
+        "http://cstimer.net/*",
+        "http://www.cstimer.net/*"
+      ],
+      "css": [
+        "content/styles.css"
+      ],
+      "js": [
+        "content/three-gl.js",
+        "content/core.js",
+        "content/gan-gyro-driver.js",
+        "content/smartcube-3d.js",
+        "content/gif-encoder.js",
+        "content/cubedb-recons.js",
+        "content/multiphase-splits.js",
+        "content/cross-practice.js",
+        "content/vcube-keybinds.js",
+        "content/plus-features.js",
+        "content/alg-stats.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}

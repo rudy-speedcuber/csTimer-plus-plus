@@ -1276,10 +1276,425 @@
 			};
 		})();
 
+		// =====================================================================
+		// 4. GoCube & Rubik's Connected Driver (with GoCube 3D Gyroscope)
+		// =====================================================================
+		var gocubeApi = (function () {
+			var _gatt = null;
+			var _service = null;
+			var _read = null;
+			var _write = null;
+			var _deviceName = null;
+			var UUID_SUFFIX = '-b5a3-f393-e0a9-e50e24dcca9e';
+			var SERVICE_UUID = '6e400001' + UUID_SUFFIX;
+			var CHRCT_UUID_WRITE = '6e400002' + UUID_SUFFIX;
+			var CHRCT_UUID_READ = '6e400003' + UUID_SUFFIX;
+
+			var WRITE_BATTERY = 50;
+			var WRITE_STATE = 51;
+			var WRITE_ENABLE_ORIENTATION = 0x38;
+
+			var axisPerm = [5, 2, 0, 3, 1, 4];
+			var facePerm = [0, 1, 2, 5, 8, 7, 6, 3];
+			var faceOffset = [0, 0, 6, 2, 0, 0];
+			var moveCntFree = 100;
+			var curFacelet = mathlib.SOLVED_FACELET;
+			var curCubie = new mathlib.CubieCube();
+			var prevCubie = new mathlib.CubieCube();
+			var prevMoves = [];
+			var hasInitState = false;
+			var batteryLevel = 0;
+			var pendingBatResolvers = [];
+			var writeChain = Promise.resolve();
+			var gyroCapable = false;
+			var gyroSupported = false;
+
+			function writeByte(b) {
+				if (!_write || !_gatt) return Promise.resolve();
+				var payload = new Uint8Array([b]).buffer;
+				var job = writeChain.then(function () {
+					if (!_write || !_gatt) return;
+					return _write.writeValue(payload);
+				}, function () {
+					if (!_write || !_gatt) return;
+					return _write.writeValue(payload);
+				});
+				writeChain = job.catch($.noop);
+				return job;
+			}
+
+			function isChecksumValid(dv) {
+				if (!dv || dv.byteLength < 7) return false;
+				var sum = 0;
+				for (var i = 0; i <= dv.byteLength - 4; i++) sum += dv.getUint8(i);
+				return (sum & 0xFF) === dv.getUint8(dv.byteLength - 3);
+			}
+
+			function resolveBatteryLevel(lvl) {
+				if (typeof lvl === 'number' && isFinite(lvl) && lvl > 0 && lvl <= 100) {
+					batteryLevel = Math.round(lvl);
+					if (pendingBatResolvers.length > 0) {
+						var list = pendingBatResolvers.splice(0, pendingBatResolvers.length);
+						for (var i = 0; i < list.length; i++) {
+							try { list[i]([batteryLevel, _deviceName]); } catch (e) {}
+						}
+					}
+					giikerutil.updateBattery([batteryLevel, _deviceName]);
+				}
+			}
+
+			function parseOrientationText(text) {
+				var parts = String(text || '').split('#');
+				if (parts.length !== 4) return false;
+				var rx = parseInt(parts[0].trim(), 10);
+				var ry = parseInt(parts[1].trim(), 10);
+				var rz = parseInt(parts[2].trim(), 10);
+				var rw = parseInt(parts[3].trim(), 10);
+				if (!isFinite(rx) || !isFinite(ry) || !isFinite(rz) || !isFinite(rw)) return false;
+				var len = Math.sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
+				if (len < 1e-4) return false;
+				var nx = rx / len, ny = ry / len, nz = rz / len, nw = rw / len;
+				// GoCube wire (nx, ny, nz, nw) -> GAN native (nx, -nz, -ny, nw) -> Three.js
+				if (emitNativeGyro(nx, -nz, -ny, nw)) {
+					gyroSupported = true;
+					return true;
+				}
+				return false;
+			}
+
+			function parseData(value) {
+				var locTime = $.now();
+				if (!value || value.byteLength < 4) return;
+				if (value.getUint8(0) !== 0x2a ||
+					value.getUint8(value.byteLength - 2) !== 0x0d ||
+					value.getUint8(value.byteLength - 1) !== 0x0a) {
+					return;
+				}
+				if (value.byteLength >= 7 && !isChecksumValid(value)) return;
+				var msgType = value.getUint8(2);
+				var msgLen = value.byteLength - 6;
+
+				if (msgType === 3) { // Orientation quaternion (ASCII "x#y#z#w")
+					if (value.byteLength < 8) return;
+					var end = value.byteLength - 3;
+					var txt = '';
+					for (var ti = 3; ti < end; ti++) txt += String.fromCharCode(value.getUint8(ti));
+					parseOrientationText(txt);
+				} else if (msgType === 1) { // Moves
+					for (var i = 0; i < msgLen; i += 2) {
+						var b = value.getUint8(3 + i);
+						var axis = axisPerm[b >> 1];
+						if (axis === undefined) continue;
+						var power = [0, 2][b & 1];
+						var m = axis * 3 + power;
+						mathlib.CubieCube.CubeMult(prevCubie, mathlib.CubieCube.moveCube[m], curCubie);
+						curFacelet = curCubie.toFaceCube();
+						prevMoves.unshift('URFDLB'.charAt(axis) + " 2'".charAt(power));
+						if (prevMoves.length > 8) prevMoves.length = 8;
+						GiikerCube.callback(curFacelet, prevMoves, [locTime, locTime], _deviceName, '333');
+						var tmp = curCubie; curCubie = prevCubie; prevCubie = tmp;
+						if (++moveCntFree > 20) {
+							moveCntFree = 0;
+							writeByte(WRITE_STATE).catch($.noop);
+						}
+					}
+				} else if (msgType === 2 && value.byteLength >= 57) { // Cube state
+					var facelet = [];
+					for (var a = 0; a < 6; a++) {
+						var axOff = axisPerm[a] * 9;
+						var aoff = faceOffset[a];
+						facelet[axOff + 4] = 'BFUDRL'.charAt(value.getUint8(3 + a * 9));
+						for (var k = 0; k < 8; k++) {
+							facelet[axOff + facePerm[(k + aoff) % 8]] = 'BFUDRL'.charAt(value.getUint8(3 + a * 9 + k + 1));
+						}
+					}
+					var newFacelet = facelet.join('');
+					if (!hasInitState || newFacelet !== curFacelet) {
+						hasInitState = true;
+						curFacelet = newFacelet;
+						prevCubie.fromFacelet(newFacelet);
+						GiikerCube.callback(newFacelet, [], [locTime, locTime], _deviceName, '333');
+					}
+				} else if (msgType === 5) { // Battery level
+					resolveBatteryLevel(value.getUint8(3));
+				}
+			}
+
+			function onStateChanged(event) {
+				parseData(event.target.value);
+			}
+
+			function init(device) {
+				clear();
+				var rawName = (device.name || '').trim();
+				_deviceName = rawName.indexOf('GoCube') === 0 ? 'GoCube' : 'Rubiks Connected';
+				gyroCapable = rawName.indexOf('GoCube') === 0 && rawName.indexOf('GoCubeX') !== 0;
+				log('[gocube-pp] init', rawName, 'gyroCapable=' + gyroCapable);
+				return device.gatt.connect().then(function (gatt) {
+					_gatt = gatt;
+					return gatt.getPrimaryService(SERVICE_UUID);
+				}).then(function (service) {
+					_service = service;
+					return _service.getCharacteristic(CHRCT_UUID_WRITE);
+				}).then(function (chrct) {
+					_write = chrct;
+					return _service.getCharacteristic(CHRCT_UUID_READ);
+				}).then(function (chrct) {
+					_read = chrct;
+					return _read.startNotifications();
+				}).then(function () {
+					_read.addEventListener('characteristicvaluechanged', onStateChanged);
+					if (gyroCapable) return writeByte(WRITE_ENABLE_ORIENTATION).catch($.noop);
+				}).then(function () {
+					return writeByte(WRITE_STATE);
+				}).then(function () {
+					return writeByte(WRITE_BATTERY).catch($.noop);
+				});
+			}
+
+			function getBatteryLevel() {
+				if (!_write || !_gatt) return Promise.reject('Bluetooth Cube is not connected');
+				if (batteryLevel > 0) {
+					writeByte(WRITE_BATTERY).catch($.noop);
+					return Promise.resolve([batteryLevel, _deviceName]);
+				}
+				return new Promise(function (resolve) {
+					var settled = false;
+					var finish = function (res) {
+						if (settled) return;
+						settled = true;
+						var idx = pendingBatResolvers.indexOf(finish);
+						if (idx !== -1) pendingBatResolvers.splice(idx, 1);
+						resolve(res || [batteryLevel, _deviceName]);
+					};
+					pendingBatResolvers.push(finish);
+					setTimeout(function () { finish([batteryLevel, _deviceName]); }, 850);
+					writeByte(WRITE_BATTERY).catch($.noop);
+				});
+			}
+
+			function clear() {
+				var result = Promise.resolve();
+				if (_read) {
+					_read.removeEventListener('characteristicvaluechanged', onStateChanged);
+					result = _read.stopNotifications().catch($.noop);
+					_read = null;
+				}
+				_write = null;
+				_service = null;
+				_gatt = null;
+				_deviceName = null;
+				moveCntFree = 100;
+				curFacelet = mathlib.SOLVED_FACELET;
+				curCubie = new mathlib.CubieCube();
+				prevCubie = new mathlib.CubieCube();
+				prevMoves = [];
+				hasInitState = false;
+				batteryLevel = 0;
+				pendingBatResolvers.length = 0;
+				writeChain = Promise.resolve();
+				gyroCapable = false;
+				gyroSupported = false;
+				CSTPP.emit('deviceDisconnected');
+				return result;
+			}
+
+			GiikerCube.regCubeModel({
+				prefix: ['GoCube', 'Rubiks'],
+				init: init,
+				opservs: [SERVICE_UUID],
+				getBatteryLevel: getBatteryLevel,
+				isGyroSupported: function () { return gyroSupported; },
+				clear: clear
+			});
+
+			return {
+				parseData: function (dv, nameOverride) {
+					if (nameOverride) _deviceName = nameOverride;
+					else if (!_deviceName) _deviceName = 'GoCube';
+					parseData(dv);
+				},
+				isGyroSupported: function () { return gyroSupported; },
+				resetTestState: clear
+			};
+		})();
+
+		// =====================================================================
+		// 5. Giiker / Mi Smart Magic Cube Driver (Timeout-safe Battery & Disconnect)
+		// =====================================================================
+		var giikerApi = (function () {
+			var _gatt = null;
+			var _chrct = null;
+			var deviceName = null;
+			var batteryLevel = 0;
+			var UUID_SUFFIX = '-0000-1000-8000-00805f9b34fb';
+			var SERVICE_UUID_DATA = '0000aadb' + UUID_SUFFIX;
+			var CHRCT_UUID_DATA = '0000aadc' + UUID_SUFFIX;
+			var SERVICE_UUID_RW = '0000aaaa' + UUID_SUFFIX;
+			var CHRCT_UUID_READ = '0000aaab' + UUID_SUFFIX;
+			var CHRCT_UUID_WRITE = '0000aaac' + UUID_SUFFIX;
+
+			var cFacelet = [
+				[26, 15, 29], [20, 8, 9], [18, 38, 6], [24, 27, 44],
+				[51, 35, 17], [45, 11, 2], [47, 0, 36], [53, 42, 33]
+			];
+			var eFacelet = [
+				[25, 28], [23, 12], [19, 7], [21, 41],
+				[32, 16], [5, 10], [3, 37], [30, 43],
+				[52, 34], [48, 14], [46, 1], [50, 39]
+			];
+			var DEC_KEY = [176, 81, 104, 224, 86, 137, 237, 119, 38, 26, 193, 161, 210, 126, 150, 81, 93, 13, 236, 249, 89, 235, 88, 24, 113, 81, 214, 131, 130, 199, 2, 169, 39, 165, 171, 41];
+
+			function toHexVal(value) {
+				var raw = [];
+				for (var i = 0; i < 20; i++) raw.push(value.getUint8(i));
+				if (raw[18] === 0xa7) {
+					var k1 = (raw[19] >> 4) & 0xf;
+					var k2 = raw[19] & 0xf;
+					for (var j = 0; j < 18; j++) raw[j] = (raw[j] + DEC_KEY[j + k1] + DEC_KEY[j + k2]) & 0xff;
+					raw = raw.slice(0, 18);
+				}
+				var valhex = [];
+				for (var m = 0; m < raw.length; m++) {
+					valhex.push((raw[m] >> 4) & 0xf);
+					valhex.push(raw[m] & 0xf);
+				}
+				return valhex;
+			}
+
+			function parseState(value) {
+				var locTime = $.now();
+				var valhex = toHexVal(value);
+				var eo = [];
+				for (var i = 0; i < 3; i++) {
+					for (var mask = 8; mask !== 0; mask >>= 1) {
+						eo.push((valhex[i + 28] & mask) ? 1 : 0);
+					}
+				}
+				var cc = new mathlib.CubieCube();
+				var coMask = [-1, 1, -1, 1, 1, -1, 1, -1];
+				for (var c = 0; c < 8; c++) {
+					cc.ca[c] = (valhex[c] - 1) | (((3 + valhex[c + 8] * coMask[c]) % 3) << 3);
+				}
+				for (var e = 0; e < 12; e++) {
+					cc.ea[e] = ((valhex[e + 16] - 1) << 1) | eo[e];
+				}
+				var facelet = cc.toFaceCube(cFacelet, eFacelet);
+				var moves = valhex.slice(32, 40);
+				var prevMoves = [];
+				for (var k = 0; k < moves.length; k += 2) {
+					prevMoves.push('BDLURF'.charAt(moves[k] - 1) + " 2'".charAt((moves[k + 1] - 1) % 7));
+				}
+				GiikerCube.callback(facelet, prevMoves, [locTime, locTime], deviceName, '333');
+				return [facelet, prevMoves];
+			}
+
+			function onStateChanged(event) {
+				parseState(event.target.value);
+			}
+
+			function init(device) {
+				clear();
+				deviceName = (device.name || '').indexOf('Gi') === 0 ? 'Giiker' : 'Mi Smart';
+				log('[giiker-pp] init', deviceName);
+				return device.gatt.connect().then(function (gatt) {
+					_gatt = gatt;
+					return gatt.getPrimaryService(SERVICE_UUID_DATA);
+				}).then(function (service) {
+					return service.getCharacteristic(CHRCT_UUID_DATA);
+				}).then(function (chrct) {
+					_chrct = chrct;
+					return _chrct.startNotifications();
+				}).then(function () {
+					return _chrct.readValue();
+				}).then(function (value) {
+					var initState = parseState(value);
+					if (initState[0] != kernel.getProp('giiSolved', mathlib.SOLVED_FACELET)) {
+						var rst = kernel.getProp('giiRST');
+						if (rst == 'a' || (rst == 'p' && confirm(typeof CONFIRM_GIIRST !== 'undefined' ? CONFIRM_GIIRST : 'Mark cube as solved?'))) {
+							giikerutil.markSolved();
+						}
+					}
+					_chrct.addEventListener('characteristicvaluechanged', onStateChanged);
+				});
+			}
+
+			function getBatteryLevel() {
+				if (!_gatt) return Promise.reject('Bluetooth Cube is not connected');
+				var _service, _read;
+				return new Promise(function (resolve) {
+					var settled = false;
+					var finish = function (lvl) {
+						if (settled) return;
+						settled = true;
+						if (typeof lvl === 'number' && lvl > 0 && lvl <= 100) {
+							batteryLevel = Math.round(lvl);
+							giikerutil.updateBattery([batteryLevel, deviceName]);
+						}
+						resolve([batteryLevel, deviceName]);
+					};
+					var timer = setTimeout(function () { finish(batteryLevel); }, 1500);
+					var listener = function (event) {
+						clearTimeout(timer);
+						var lvl = event && event.target && event.target.value ? event.target.value.getUint8(1) : batteryLevel;
+						if (_read) {
+							_read.removeEventListener('characteristicvaluechanged', listener);
+							_read.stopNotifications().catch($.noop);
+						}
+						finish(lvl);
+					};
+					_gatt.getPrimaryService(SERVICE_UUID_RW).then(function (service) {
+						_service = service;
+						return service.getCharacteristic(CHRCT_UUID_READ);
+					}).then(function (chrct) {
+						_read = chrct;
+						return _read.startNotifications();
+					}).then(function () {
+						_read.addEventListener('characteristicvaluechanged', listener);
+						return _service.getCharacteristic(CHRCT_UUID_WRITE);
+					}).then(function (chrct) {
+						return chrct.writeValue(new Uint8Array([0xb5]).buffer);
+					}).catch(function () {
+						clearTimeout(timer);
+						finish(batteryLevel);
+					});
+				});
+			}
+
+			function clear() {
+				var result = Promise.resolve();
+				if (_chrct) {
+					_chrct.removeEventListener('characteristicvaluechanged', onStateChanged);
+					result = _chrct.stopNotifications().catch($.noop);
+					_chrct = null;
+				}
+				_gatt = null;
+				deviceName = null;
+				batteryLevel = 0;
+				CSTPP.emit('deviceDisconnected');
+				return result;
+			}
+
+			GiikerCube.regCubeModel({
+				prefix: ['Gi', 'Mi Smart Magic Cube', 'Hi-'],
+				init: init,
+				opservs: [SERVICE_UUID_DATA, SERVICE_UUID_RW],
+				getBatteryLevel: getBatteryLevel,
+				isGyroSupported: function () { return false; },
+				clear: clear
+			});
+
+			return {
+				resetTestState: clear
+			};
+		})();
+
 		CSTPP.moyuQiyiDriver = {
 			moyu32: moyu32Api,
 			moyuMhc: moyuMhcApi,
 			qiyi: qiyiApi,
+			gocube: gocubeApi,
+			giiker: giikerApi,
 			parse2x2FaceletsTo54: function (fl24) {
 				var cc = parse2x2FaceletsToCubie(fl24);
 				return cc ? cc.toFaceCube() : null;

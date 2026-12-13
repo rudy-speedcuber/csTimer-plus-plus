@@ -881,3 +881,85 @@
   opacity: 0.7;
   text-align: center !important;
 }
+
+/* csTimer++ v1.2.0 — Drill, Backups & Tools Manager dialogs (mobile-safe) */
+.cstpp-drill-cfg-btn {
+  margin-left: 4px;
+  padding: 1px 6px;
+  font-size: 0.85em;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.cstpp-drill-dlg, .cstpp-backups-dlg, .cstpp-tools-mgr {
+  min-width: 260px;
+  max-width: 92vw;
+  box-sizing: border-box;
+  font-size: 0.92em;
+}
+.cstpp-drill-note, .cstpp-drill-weak-list, .cstpp-drill-stats {
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
+.cstpp-drill-row, .cstpp-drill-btns, .cstpp-backups-bar, .cstpp-tools-mgr-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.cstpp-drill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+.cstpp-drill-chip {
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.45;
+  font-size: 0.85em;
+}
+.cstpp-drill-chip.is-on {
+  opacity: 1;
+  font-weight: 600;
+}
+.cstpp-drill-ta {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 0.9em;
+}
+.cstpp-backups-list, .cstpp-tools-mgr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.cstpp-backups-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid rgba(128,128,128,0.28);
+  border-radius: 4px;
+}
+.cstpp-backups-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88em;
+}
+.cstpp-tools-mgr-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 2px 4px;
+}

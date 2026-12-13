@@ -11,6 +11,8 @@
 	var GYRO_LOG_KEY = 'cstimer_pp_gyro_solves_v1';
 	var GYRO_ITEM_PREFIX = 'cstpp_g_';
 	var INSP_ITEM_PREFIX = 'cstpp_i_';
+	var BACKUPS_KEY = 'cstpp_backups_v1';
+	var MAX_BACKUPS = 5;
 
 	function pushToPage(type, data) {
 		try {
@@ -156,6 +158,44 @@
 			} else {
 				pushToPage('gyro_batch_saved', { reqId: reqId });
 			}
+		} else if (ev.data.type === 'save_backup_snapshot' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			var bReqId = ev.data.data.reqId || null;
+			var snap = ev.data.data.snapshot;
+			if (!snap || !snap.id) {
+				if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false });
+				return;
+			}
+			chrome.storage.local.get(BACKUPS_KEY, function (res) {
+				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY].slice() : [];
+				list.unshift(snap);
+				if (list.length > MAX_BACKUPS) list.length = MAX_BACKUPS;
+				var o = {};
+				o[BACKUPS_KEY] = list;
+				try {
+					chrome.storage.local.set(o, function () {
+						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: true, count: list.length });
+					});
+				} catch (e) {
+					if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false });
+				}
+			});
+		} else if (ev.data.type === 'request_backups' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			var lbReqId = ev.data.data.reqId || null;
+			chrome.storage.local.get(BACKUPS_KEY, function (res) {
+				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY] : [];
+				pushToPage('backups_loaded', { reqId: lbReqId, list: list });
+			});
+		} else if (ev.data.type === 'delete_backup_snapshot' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			var dReqId = ev.data.data.reqId || null;
+			var delId = ev.data.data.id;
+			chrome.storage.local.get(BACKUPS_KEY, function (res) {
+				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY].filter(function (s) { return s && s.id !== delId; }) : [];
+				var o = {};
+				o[BACKUPS_KEY] = list;
+				chrome.storage.local.set(o, function () {
+					if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: list });
+				});
+			});
 		}
 	});
 

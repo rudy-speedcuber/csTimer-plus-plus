@@ -3238,6 +3238,55 @@
 		return title + ': ' + adv.len + ' STM' + cmpTxt + ' — ' + adv.movesStr;
 	}
 
+	function formatReconShareText(rec, isRu, timeText) {
+		if (!rec) return '';
+		var lines = [];
+		var reTot = computeTimelineRecogExecTotals(rec);
+		var badge = formatMethodBadge(rec);
+		var tStr = timeText || fmtSec(rec.totalMs);
+		var fluStr = rec.totalMs > 0 ? (Math.round(rec.totalFluency) + '%') : '-';
+		lines.push(
+			'**' + tStr + '** (' + badge +
+			' · ' + rec.totalStm + ' STM / ' + rec.totalEtm + ' ETM' +
+			' · ' + rec.tps.toFixed(2) + ' TPS' +
+			' · Fluency ' + fluStr +
+			' · ' + (isRu ? 'Реког ' : 'Recog ') + fmtSec(reTot.recogMs) + 's / ' +
+			(isRu ? 'Экзек ' : 'Exec ') + fmtSec(reTot.execMs) + 's)'
+		);
+		if (rec.scramble) {
+			lines.push((isRu ? 'Скрамбл: ' : 'Scramble: ') + rec.scramble);
+		}
+		lines.push('');
+		lines.push('```');
+		var steps = rec.steps || [];
+		for (var i = 0; i < steps.length; i++) {
+			var st = steps[i];
+			if (!st) continue;
+			var mvStr = (st.moves || []).map(function (m) { return m.move.str; }).join(' ');
+			if (st.isInspection) {
+				lines.push((mvStr ? (mvStr + ' ') : '') + '// inspection');
+			} else if (!mvStr) {
+				lines.push('// ' + st.label);
+			} else {
+				var dur = Math.max(0, st.endMs - st.startMs);
+				var sTps = dur > 0 ? (st.stm / (dur / 1000)).toFixed(2) : '0.00';
+				lines.push(mvStr + ' // ' + st.label + ' (' + st.stm + ' STM · ' + fmtSec(dur) + 's · ' + sTps + ' TPS)');
+			}
+		}
+		lines.push('```');
+		var adv = rec.activeAdvisor || rec.optAdvisor || rec.optCross;
+		if (adv) {
+			lines.push(formatAdvisorText(adv, rec, isRu));
+		}
+		if (rec.extraMoves) {
+			lines.push(formatExtraMovesText(rec.extraMoves, isRu));
+		}
+		if (rec.cubeDbUrl) {
+			lines.push('CubeDB: ' + rec.cubeDbUrl);
+		}
+		return lines.join('\n');
+	}
+
 	function formatExtraMovesText(em, isRu) {
 		if (!em) return '';
 		var parts = [];
@@ -4151,6 +4200,9 @@
 		var btnCopy = document.createElement('input');
 		btnCopy.type = 'button';
 		btnCopy.value = isRu ? 'Копировать рекон' : 'Copy CubeDB';
+		var btnCopyShare = document.createElement('input');
+		btnCopyShare.type = 'button';
+		btnCopyShare.value = isRu ? 'Текст (Discord/TG)' : 'Copy Text';
 		var btnSharePng = document.createElement('input');
 		btnSharePng.type = 'button';
 		btnSharePng.value = isRu ? 'PNG карточка' : 'Share PNG';
@@ -4166,6 +4218,7 @@
 
 		modeBar.appendChild(btnMode);
 		modeBar.appendChild(btnCopy);
+		modeBar.appendChild(btnCopyShare);
 		modeBar.appendChild(btnSharePng);
 		modeBar.appendChild(btnShareGif);
 		modeBar.appendChild(linkCubeDb);
@@ -4944,6 +4997,21 @@
 				}, function () {});
 			}
 		});
+		btnCopyShare.addEventListener('click', function () {
+			var txt = formatReconShareText(rec, isRu, timeText);
+			var origVal = btnCopyShare.value;
+			var okMsg = isRu ? 'Текст для Discord/TG скопирован' : 'Formatted reconstruction copied';
+			var done = function () {
+				btnCopyShare.value = isRu ? '✓ Скопировано' : '✓ Copied';
+				if (typeof logohint !== 'undefined' && logohint.push) logohint.push(okMsg);
+				setTimeout(function () { btnCopyShare.value = origVal; }, 1400);
+			};
+			if (typeof $ !== 'undefined' && $.clipboardCopy) {
+				$.clipboardCopy(txt).then(done);
+			} else if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(txt).then(done, function () {});
+			}
+		});
 
 		playerState.keyHandler = function (e) {
 			if (!activePlayer || activePlayer !== playerState) return;
@@ -5100,6 +5168,7 @@
 			getTimelineInspMs: getTimelineInspMs,
 			computeTimelineRecogExecTotals: computeTimelineRecogExecTotals,
 			drawTimelineToCtx: drawTimelineToCtx,
+			formatReconShareText: formatReconShareText,
 			getCsTimerThemeColors: getCsTimerThemeColors,
 			splitIntoMethodSteps: splitIntoMethodSteps,
 			optimizeReconRotations: optimizeReconRotations,

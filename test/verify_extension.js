@@ -430,11 +430,15 @@ test('No csTimer++ launcher, modal, splits popup, or Cross CN bar injected', () 
 });
 
 // 3. Cross (CN) random WCA 3x3 + 6-face auto-stop
-test('Cross (CN) injects into 3x3x3 CFOP (EN & RU), generates WCA 3x3, auto-stops on ANY of 6 faces', () => {
+test('Cross (CN) injects into csTimer++ group right under Input (EN & RU), generates WCA 3x3, auto-stops on ANY of 6 faces', () => {
 	for (const [label, env] of [['EN', envEn], ['RU', envRu]]) {
-		const cfop = env.ctx.scrdata.find((g) => Array.isArray(g[1]) && g[1].some((x) => x[1] === 'easyc'));
-		const cp = cfop[1].find((x) => x[1] === 'crossprac');
-		assert(cp, `${label}: Cross (CN) injected`);
+		const inputIdx = env.ctx.scrdata.findIndex((g) => Array.isArray(g[1]) && g[1].some((x) => x[1] === 'input'));
+		const ppIdx = env.ctx.scrdata.findIndex((g) => g && g[0] === 'csTimer++');
+		assert(ppIdx !== -1, `${label}: csTimer++ scramble group injected`);
+		if (inputIdx !== -1) assert.strictEqual(ppIdx, inputIdx + 1, `${label}: csTimer++ placed right under Input`);
+		const ppGrp = env.ctx.scrdata[ppIdx];
+		const cp = ppGrp[1].find((x) => x[1] === 'crossprac');
+		assert(cp, `${label}: Cross (CN) injected into csTimer++`);
 		assert.strictEqual(cp[2], 0, `${label}: no length field (WCA random)`);
 		assert.strictEqual(env.ctx.tools.puzzleType('crossprac'), '333');
 		assert.strictEqual(env.ctx.tools.isPuzzle('333', ['crossprac', 'R U', 0]), true);
@@ -2085,9 +2089,11 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 	// 33. X-Cross (CN) and F2L (CN) trainers inject into 3x3x3 CFOP & auto-stop on ANY of 6 faces
 	try {
-		const cfop = envEn.ctx.scrdata.find((g) => Array.isArray(g[1]) && g[1].some((x) => x[1] === 'easyc'));
-		assert(cfop[1].some((x) => x[1] === 'xcrossprac' && x[0] === 'X-Cross (CN)'), 'X-Cross (CN) injected');
-		assert(cfop[1].some((x) => x[1] === 'f2lprac' && x[0] === 'F2L (CN)'), 'F2L (CN) injected');
+		const ppGrp = envEn.ctx.scrdata.find((g) => g && g[0] === 'csTimer++');
+		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'xcrossprac' && x[0] === 'X-Cross (CN)'), 'X-Cross (CN) injected into csTimer++');
+		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'f2lprac' && x[0] === 'F2L (CN)'), 'F2L (CN) injected into csTimer++');
+		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'weakalg' && x[0] === 'Weakest Alg'), 'Weakest Alg injected into csTimer++');
+		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'algdrill' && x[0] === 'Alg Drill'), 'Alg Drill injected into csTimer++');
 		assert.strictEqual(envEn.ctx.tools.puzzleType('xcrossprac'), '333');
 		assert.strictEqual(envEn.ctx.tools.puzzleType('f2lprac'), '333');
 
@@ -2139,9 +2145,14 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 			['Metronome', 'mtrnm'],
 			['Algorithm Statistics', 'cstpp_algstat']
 		];
-		const filtered = env34.ctx.__CSTIMER_PP__.algStats.filterToolsDataInPlace(mockToolsData);
-		assert.strictEqual(filtered, true);
-		assert.strictEqual(mockToolsData.length, 4, 'Tools menu filtered to exactly 4 entries');
+		// Default: ALL tools enabled; toggling tools.enabled to Minimal (4) filters cleanly to those 4
+		const filteredAll = env34.ctx.__CSTIMER_PP__.algStats.filterToolsDataInPlace(mockToolsData);
+		assert.strictEqual(filteredAll, true);
+		assert.strictEqual(mockToolsData.length, 8, 'Default keeps ALL tools enabled');
+		env34.ctx.__CSTIMER_PP__.updateConfig('tools', { enabled: ['image', 'trend', 'solvers', 'cstpp_algstat'] });
+		const filteredMin = env34.ctx.__CSTIMER_PP__.algStats.filterToolsDataInPlace(mockToolsData);
+		assert.strictEqual(filteredMin, true);
+		assert.strictEqual(mockToolsData.length, 4, 'Minimal preset filters Tools menu to 4 entries');
 		assert.deepStrictEqual(
 			mockToolsData.map((x) => (Array.isArray(x[1]) ? 'solvers' : x[1])),
 			['image', 'trend', 'solvers', 'cstpp_algstat'],
@@ -2741,8 +2752,9 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 			'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 			'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 			'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
+			'cstppMetronome', 'cstppMetronomeTps', 'cstppAutoBackup', 'cstppBackupsBtn', 'cstppToolsManage',
 			'giiGyroMode', 'giiGyroDriftComp', 'giiIncInsp', 'giiGyroReset', 'giiStateReset',
-			'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs', 'cstppVcubeKeybinds'
+			'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs', 'giiScrSound', 'cstppVcubeKeybinds'
 		];
 		for (const [label, env] of [['EN', envEn], ['RU', envRu]]) {
 			const reg = env.ctx.__CSTIMER_PP__.getOptionHelpRegistry();
@@ -3835,7 +3847,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.1.1', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.2.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3850,7 +3862,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.1.1', 'Popup displays version v1.1.1');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.2.0', 'Popup displays version v1.2.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4549,6 +4561,85 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] Custom inspection count-up on right-side timer & configurable Stackmat start/stop hold ms');
 	} catch (err) {
 		console.error('  [FAIL] Custom inspection right timer & Stackmat start/stop ms test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 68. v1.2.0 suite: Weakest Alg, Alg Drill custom inversion, Copy Text recon, GoCube gyro, Giiker, TPS metronome & Auto-Backups
+	try {
+		const env68 = createCsTimerEnv('lang/en-us.js');
+		const ctx68 = env68.ctx;
+		const pp68 = ctx68.__CSTIMER_PP__;
+
+		// 1) Weakest Alg & Alg Drill custom inversion
+		const invScr = pp68.crossPractice.invertAlgToScramble("R U R' U'");
+		assert(invScr && invScr.length > 0, 'invertAlgToScramble produces valid 3x3 setup scramble');
+		const c68 = new ctx68.mathlib.CubieCube();
+		invScr.split(/\s+/).forEach(m => c68.selfMoveStr(m, false));
+		"R U R' U'".split(/\s+/).forEach(m => c68.selfMoveStr(m, false));
+		assert.strictEqual(c68.toFaceCube(), ctx68.mathlib.SOLVED_FACELET, 'Applying custom alg after inverted setup solves cube');
+		pp68.crossPractice.saveDrillConfig({ mode: 'custom', customAlg: "R U R' U'" });
+		const drillScr = pp68.crossPractice.generateAlgDrillScramble();
+		assert(drillScr && drillScr.length > 0, 'Alg Drill generates setup scramble');
+		const weakScr = pp68.crossPractice.generateWeakestAlgScramble();
+		assert(weakScr && weakScr.length > 0, 'Weakest Alg generates scramble');
+
+		// 2) Copy Text (Discord/Telegram) formatted reconstruction
+		const rec68 = pp68.recons.reconstructSolve("R U R' U'", "U@0 R@100 U'@200 R'@300", 350, null, 'cfop');
+		const shareTxt = pp68.recons.formatReconShareText(rec68, false, '0.35');
+		assert(shareTxt.includes('**0.35**') && shareTxt.includes('STM') && shareTxt.includes('Recog') && shareTxt.includes('CubeDB:'), 'formatReconShareText builds formatted Discord/TG text');
+
+		// 3) GoCube gyro (0x2a .. msgType 3 ASCII x#y#z#w + checksum) & battery + Giiker registration
+		assert(env68.regModels['GoCube'] && env68.regModels['Rubiks'] && env68.regModels['Gi'], 'GoCube, Rubiks & Giiker registered');
+		const gyros68 = [];
+		pp68.on('gyro', q => gyros68.push({ x: q.x, y: q.y, z: q.z, w: q.w }));
+		pp68.moyuQiyiDriver.gocube.resetTestState();
+		const qTxt = '0#0#7071#7071';
+		const gcBytes = [0x2a, qTxt.length + 3, 3];
+		for (let i = 0; i < qTxt.length; i++) gcBytes.push(qTxt.charCodeAt(i));
+		let gcSum = 0;
+		for (let i = 0; i < gcBytes.length; i++) gcSum += gcBytes[i];
+		gcBytes.push(gcSum & 0xFF, 0x0d, 0x0a);
+		pp68.moyuQiyiDriver.gocube.parseData(new DataView(new Uint8Array(gcBytes).buffer), 'GoCube_1234');
+		assert.strictEqual(pp68.moyuQiyiDriver.gocube.isGyroSupported(), true, 'GoCube flips gyroSupported=true on msgType 3');
+		assert.strictEqual(gyros68.length, 1, 'GoCube emitted 1 gyro quaternion');
+		// GoCube battery msgType 5
+		const batBytes = [0x2a, 4, 5, 78];
+		let bSum = 0; for (const b of batBytes) bSum += b;
+		batBytes.push(bSum & 0xFF, 0x0d, 0x0a);
+		pp68.moyuQiyiDriver.gocube.parseData(new DataView(new Uint8Array(batBytes).buffer), 'GoCube_1234');
+		assert.strictEqual(pp68.getCubeBatteryState().level, 78, 'GoCube battery msgType 5 updates popup state');
+
+		// 4) TPS Metronome starts on timerStatus >= 1 and stops on timerStatus <= 0
+		ctx68.kernel.setProp('cstppMetronome', true);
+		ctx68.kernel.setProp('cstppMetronomeTps', 6);
+		ctx68.kernel.pushSignal('timerStatus', 1);
+		assert.strictEqual(pp68.metronome.isRunning(), true, 'Metronome starts on solve start');
+		assert(pp68.metronome.getTicks() >= 1, 'Metronome ticks immediately on start');
+		ctx68.kernel.pushSignal('timerStatus', 0);
+		assert.strictEqual(pp68.metronome.isRunning(), false, 'Metronome stops on solve end');
+
+		// 5) Auto-Backups create & restore round-trip
+		let importedObj = null;
+		ctx68.storage.exportAll = () => Promise.resolve({ session1: [[[0, 8123], "R U R' U'", '', 1700000000]] });
+		ctx68.storage.importAll = (obj) => { importedObj = obj; return Promise.resolve(); };
+		const savedSnaps = [];
+		ctx68.window.postMessage = (msg) => {
+			if (msg && msg.__cstppBridge && msg.type === 'save_backup_snapshot') {
+				savedSnaps.push(msg.data.snapshot);
+				// Trigger ack synchronously via event
+			}
+		};
+		const bkRes = await pp68.backups.create('manual');
+		assert(bkRes && savedSnaps.length === 1 && savedSnaps[0].solves === 1, 'Backup snapshot created with solve count=1');
+		const restOk = await pp68.backups.restore(savedSnaps[0]);
+		assert.strictEqual(restOk, true, 'Backup restore succeeded');
+		assert(importedObj && importedObj.session1 && importedObj.session1.length === 1, 'Restored exact session1 data');
+
+		passed++;
+		console.log('  [PASS] v1.2.0: csTimer++ scramble group, Weakest Alg, Alg Drill, Copy Text, GoCube/Giiker, Metronome & Backups');
+	} catch (err) {
+		console.error('  [FAIL] v1.2.0 features test');
 		console.error(err);
 		process.exitCode = 1;
 	}

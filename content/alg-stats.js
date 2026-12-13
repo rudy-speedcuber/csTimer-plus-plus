@@ -17,7 +17,43 @@
 
 	var TOOL_ID = 'cstpp_algstat';
 	var TOOL_NAME = 'Algorithm Statistics';
-	var ALLOWED_TOP_IDS = { image: 1, trend: 1, cstpp_algstat: 1 };
+	var MINIMAL_TOOL_KEYS = ['image', 'trend', 'solvers', TOOL_ID];
+	var allToolsCatalog = [];
+	var toolMenuInstances = [];
+
+	function getToolEntryKey(entry) {
+		if (!entry) return '';
+		if (isSolversGroup(entry)) return 'solvers';
+		if (typeof entry[1] === 'string') return entry[1];
+		if (Array.isArray(entry[1]) && entry[1][0] && entry[1][0][1]) return 'grp:' + entry[1][0][1];
+		return String(entry[0] || '');
+	}
+
+	function getEnabledToolKeys() {
+		var cfg = CSTPP.getConfig ? CSTPP.getConfig() : null;
+		if (cfg && cfg.tools && Array.isArray(cfg.tools.enabled) && cfg.tools.enabled.length > 0) {
+			return cfg.tools.enabled;
+		}
+		return null; // null = ALL tools enabled by default
+	}
+
+	function captureFullCatalog(data) {
+		if (!isToolsMenuData(data)) return;
+		var seen = {};
+		for (var i = 0; i < allToolsCatalog.length; i++) {
+			seen[getToolEntryKey(allToolsCatalog[i])] = i;
+		}
+		for (var j = 0; j < data.length; j++) {
+			var k = getToolEntryKey(data[j]);
+			if (!k) continue;
+			if (seen[k] === undefined) {
+				seen[k] = allToolsCatalog.length;
+				allToolsCatalog.push(data[j]);
+			} else {
+				allToolsCatalog[seen[k]] = data[j];
+			}
+		}
+	}
 
 	function fmtSec(ms) {
 		if (!isFinite(ms) || ms < 0) return '-';
@@ -48,12 +84,14 @@
 	}
 
 	function isValueAllowedInTools(data, val) {
-		if (!val) return false;
-		if (ALLOWED_TOP_IDS[val]) return true;
+		if (!val || !Array.isArray(data)) return false;
 		for (var i = 0; i < data.length; i++) {
-			if (isSolversGroup(data[i])) {
-				for (var j = 0; j < data[i][1].length; j++) {
-					if (data[i][1][j] && data[i][1][j][1] === val) return true;
+			var entry = data[i];
+			if (!entry) continue;
+			if (entry[1] === val) return true;
+			if (Array.isArray(entry[1])) {
+				for (var j = 0; j < entry[1].length; j++) {
+					if (entry[1][j] && entry[1][j][1] === val) return true;
 				}
 			}
 		}
@@ -62,26 +100,23 @@
 
 	function filterToolsDataInPlace(data) {
 		if (!isToolsMenuData(data)) return false;
-		var imageEntry = null;
-		var trendEntry = null;
-		var solversEntry = null;
-		var algEntry = null;
-		for (var i = 0; i < data.length; i++) {
-			var entry = data[i];
-			if (!entry) continue;
-			if (entry[1] === 'image') imageEntry = entry;
-			else if (entry[1] === 'trend') trendEntry = entry;
-			else if (entry[1] === TOOL_ID) algEntry = entry;
-			else if (isSolversGroup(entry)) solversEntry = entry;
-		}
+		captureFullCatalog(data);
+		var source = allToolsCatalog.length ? allToolsCatalog : data.slice();
+		var enabledKeys = getEnabledToolKeys();
 		var next = [];
-		if (imageEntry) next.push(imageEntry);
-		if (trendEntry) next.push(trendEntry);
-		if (solversEntry) next.push(solversEntry);
-		if (algEntry) next.push(algEntry);
-		if (!next.length) return false;
+		if (!enabledKeys) {
+			next = source.slice();
+		} else {
+			var allowMap = {};
+			for (var a = 0; a < enabledKeys.length; a++) allowMap[enabledKeys[a]] = 1;
+			for (var i = 0; i < source.length; i++) {
+				var k = getToolEntryKey(source[i]);
+				if (allowMap[k]) next.push(source[i]);
+			}
+		}
+		if (!next.length && source.length) next.push(source[0]);
 		data.splice(0, data.length);
-		for (var k = 0; k < next.length; k++) data.push(next[k]);
+		for (var m = 0; m < next.length; m++) data.push(next[m]);
 		return true;
 	}
 
@@ -305,15 +340,16 @@
 		CSTPP._algStatsInstalled = true;
 
 		// 1) Wrap kernel.TwoLvMenu.prototype.reset & loadVal so csTimer's Tools dropdown
-		//    cleanly keeps ONLY: Draw Scramble, Time Trend, Solvers, Algorithm Statistics!
+		//    respects user's Options -> Tools visibility settings (ALL tools enabled by default)
 		if (typeof kernel !== 'undefined' && kernel.TwoLvMenu && kernel.TwoLvMenu.prototype && !kernel.TwoLvMenu.prototype._cstppWrapped) {
 			kernel.TwoLvMenu.prototype._cstppWrapped = true;
 			var origReset = kernel.TwoLvMenu.prototype.reset;
 			kernel.TwoLvMenu.prototype.reset = function (val) {
 				if (isToolsMenuData(this.data)) {
+					if (toolMenuInstances.indexOf(this) === -1) toolMenuInstances.push(this);
 					filterToolsDataInPlace(this.data);
 					if (val && !isValueAllowedInTools(this.data, val)) {
-						val = TOOL_ID;
+						val = isValueAllowedInTools(this.data, TOOL_ID) ? TOOL_ID : (this.data[0] && (Array.isArray(this.data[0][1]) ? this.data[0][1][0][1] : this.data[0][1]));
 					}
 				}
 				return origReset.call(this, val);
@@ -322,15 +358,168 @@
 			if (typeof origLoadVal === 'function') {
 				kernel.TwoLvMenu.prototype.loadVal = function (val) {
 					if (isToolsMenuData(this.data)) {
+						if (toolMenuInstances.indexOf(this) === -1) toolMenuInstances.push(this);
 						filterToolsDataInPlace(this.data);
 						if (val && !isValueAllowedInTools(this.data, val)) {
-							val = TOOL_ID;
+							val = isValueAllowedInTools(this.data, TOOL_ID) ? TOOL_ID : (this.data[0] && (Array.isArray(this.data[0][1]) ? this.data[0][1][0][1] : this.data[0][1]));
 						}
 					}
 					return origLoadVal.call(this, val);
 				};
 			}
 		}
+
+		function refreshToolMenus() {
+			for (var i = 0; i < toolMenuInstances.length; i++) {
+				var inst = toolMenuInstances[i];
+				if (inst && Array.isArray(inst.data) && typeof inst.reset === 'function') {
+					var curVal = inst.select1 ? inst.select1.val() : null;
+					inst.reset(curVal);
+				}
+			}
+		}
+
+		function openToolsManagerDialog() {
+			var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			var box = document.createElement('div');
+			box.className = 'cstpp-tools-mgr';
+
+			var bar = document.createElement('div');
+			bar.className = 'cstpp-tools-mgr-bar';
+			var btnAll = document.createElement('button');
+			btnAll.type = 'button';
+			btnAll.textContent = isRu ? 'Включить все' : 'Enable all';
+			var btnMin = document.createElement('button');
+			btnMin.type = 'button';
+			btnMin.textContent = isRu ? 'Минимум (4)' : 'Minimal (4)';
+			bar.appendChild(btnAll);
+			bar.appendChild(btnMin);
+			box.appendChild(bar);
+
+			var listDiv = document.createElement('div');
+			listDiv.className = 'cstpp-tools-mgr-list';
+			box.appendChild(listDiv);
+
+			var curKeys = getEnabledToolKeys();
+			var checkedMap = {};
+			for (var i = 0; i < allToolsCatalog.length; i++) {
+				var k = getToolEntryKey(allToolsCatalog[i]);
+				checkedMap[k] = !curKeys || curKeys.indexOf(k) !== -1;
+			}
+
+			function renderChecks() {
+				listDiv.innerHTML = '';
+				for (var j = 0; j < allToolsCatalog.length; j++) {
+					(function (entry) {
+						var k = getToolEntryKey(entry);
+						var lbl = document.createElement('label');
+						lbl.className = 'cstpp-tools-mgr-item';
+						var cb = document.createElement('input');
+						cb.type = 'checkbox';
+						cb.checked = !!checkedMap[k];
+						cb.addEventListener('change', function () {
+							checkedMap[k] = cb.checked;
+						});
+						lbl.appendChild(cb);
+						lbl.appendChild(document.createTextNode(' ' + String(entry[0] || k)));
+						listDiv.appendChild(lbl);
+					})(allToolsCatalog[j]);
+				}
+			}
+
+			btnAll.addEventListener('click', function () {
+				for (var k in checkedMap) checkedMap[k] = true;
+				renderChecks();
+			});
+			btnMin.addEventListener('click', function () {
+				for (var k in checkedMap) checkedMap[k] = (MINIMAL_TOOL_KEYS.indexOf(k) !== -1);
+				renderChecks();
+			});
+			renderChecks();
+
+			var onOk = function () {
+				var picked = [];
+				var allChecked = true;
+				for (var j = 0; j < allToolsCatalog.length; j++) {
+					var k = getToolEntryKey(allToolsCatalog[j]);
+					if (checkedMap[k]) picked.push(k);
+					else allChecked = false;
+				}
+				if (!picked.length && allToolsCatalog.length) {
+					picked.push(getToolEntryKey(allToolsCatalog[0]));
+				}
+				if (CSTPP.updateConfig) {
+					CSTPP.updateConfig('tools', { enabled: allChecked ? null : picked });
+				}
+				refreshToolMenus();
+			};
+
+			if (typeof kernel !== 'undefined' && typeof kernel.showDialog === 'function') {
+				var $c = (typeof $ === 'function') ? $(box) : box;
+				kernel.showDialog([$c, onOk, $.noop], 'cstpp_tools_mgr', isRu ? 'Инструменты csTimer++' : 'Manage Tools');
+			}
+		}
+
+		function injectToolsManagerOptionRow() {
+			var optTable = document.querySelector && document.querySelector('table.opttable');
+			if (!optTable) return;
+			if (optTable.querySelector && optTable.querySelector('.cstpp-tools-opt-row')) return;
+			var anchor = optTable.querySelector && (
+				optTable.querySelector('[name="NTools"]') ||
+				optTable.querySelector('[name="imgSize"]') ||
+				optTable.querySelector('[name="useDraw"]')
+			);
+			var anchorRow = anchor && anchor.closest ? anchor.closest('tr') : null;
+			if (!anchorRow || !anchorRow.parentNode) return;
+			var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			var tr = document.createElement('tr');
+			tr.className = 'cstpp-tools-opt-row';
+			var td1 = document.createElement('td');
+			td1.colSpan = 2;
+			var btn = document.createElement('input');
+			btn.type = 'button';
+			btn.value = isRu ? 'Включить / выключить инструменты…' : 'Enable / disable tools…';
+			btn.addEventListener('click', openToolsManagerDialog);
+			td1.appendChild(btn);
+			var helpSpan = document.createElement('span');
+			helpSpan.className = 'click opthelp';
+			helpSpan.setAttribute('data', 'cstppToolsManage');
+			helpSpan.textContent = ' [?] ';
+			helpSpan.addEventListener('click', function () {
+				var reg = CSTPP.getOptionHelpRegistry && CSTPP.getOptionHelpRegistry()['cstppToolsManage'];
+				if (!reg) return;
+				if (helpSpan.textContent.trim() === '[?]') helpSpan.innerHTML = '<br> [?] ' + reg.text;
+				else helpSpan.textContent = ' [?] ';
+			});
+			td1.appendChild(helpSpan);
+			var td2 = document.createElement('td');
+			td2.className = 'sr';
+			tr.appendChild(td1);
+			tr.appendChild(td2);
+			anchorRow.parentNode.insertBefore(tr, anchorRow.nextSibling);
+		}
+
+		if (CSTPP.registerOptionHelp) {
+			var isRuT = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			CSTPP.registerOptionHelp(
+				'cstppToolsManage',
+				isRuT ? 'Управление инструментами' : 'Manage Tools',
+				isRuT
+					? 'Позволяет включать и выключать отдельные инструменты в выпадающем меню Tools. По умолчанию включены все инструменты.'
+					: 'Enables or disables individual tools in csTimer\'s Tools dropdown menu. All tools are enabled by default.'
+			);
+		}
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppToolsOptDlg', 'dialog', function (sig, val) {
+				if (val === 'option') {
+					injectToolsManagerOptionRow();
+					setTimeout(injectToolsManagerOptionRow, 0);
+				}
+			});
+		}
+		CSTPP.on('config', function (cfg, section) {
+			if (!section || section === 'tools') refreshToolMenus();
+		});
 
 		var isEnabled = false;
 		var sortCol = 'avgTotal';
@@ -607,26 +796,8 @@
 			render();
 		}
 
-		// Register tool -> triggers tools.js delayExec('toolreset') which invokes TwoLvMenu.reset -> cleans menu!
+		// Register tool -> triggers tools.js delayExec('toolreset') which invokes TwoLvMenu.reset
 		tools.regTool(TOOL_ID, TOOL_NAME, execFunc);
-
-		// Also sanitize saved 'toolsfunc' if any slot pointed to a now-hidden tool
-		try {
-			var curTf = kernel.getProp('toolsfunc', '');
-			if (curTf && curTf.indexOf('[') !== -1) {
-				var arr = JSON.parse(curTf);
-				var changed = false;
-				var fallbackOrder = ['image', TOOL_ID, 'trend', 'cross'];
-				var allowedQuick = { image: 1, trend: 1, cstpp_algstat: 1, cross: 1, eoline: 1, eocross: 1, '222face': 1, '333cf': 1, '333roux': 1, '333petrus': 1, '333zz': 1, '333222': 1, '333eodr': 1, sq1cs: 1, pyrv: 1, pyrt: 1, skbl1: 1, '333udf': 1, '333koc': 1, pat3x3: 1, roux1: 1, '333thistle': 1 };
-				for (var fi = 0; fi < arr.length; fi++) {
-					if (!allowedQuick[arr[fi]]) {
-						arr[fi] = fallbackOrder[fi] || TOOL_ID;
-						changed = true;
-					}
-				}
-				if (changed) kernel.setProp('toolsfunc', JSON.stringify(arr));
-			}
-		} catch (e) {}
 
 		if (typeof stats !== 'undefined' && typeof stats.regUtil === 'function') {
 			stats.regUtil(TOOL_ID, function () { if (isEnabled) render(); });
@@ -642,7 +813,11 @@
 		CSTPP.algStats = {
 			TOOL_ID: TOOL_ID,
 			TOOL_NAME: TOOL_NAME,
+			MINIMAL_TOOL_KEYS: MINIMAL_TOOL_KEYS,
 			filterToolsDataInPlace: filterToolsDataInPlace,
+			getEnabledToolKeys: getEnabledToolKeys,
+			openToolsManagerDialog: openToolsManagerDialog,
+			refreshToolMenus: refreshToolMenus,
 			aggregateLlStats: aggregateLlStats,
 			aggregateMethodSteps: aggregateMethodSteps,
 			render: render,

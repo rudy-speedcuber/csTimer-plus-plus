@@ -78,6 +78,16 @@
 			preset: 'cstimer',
 			bindings: cloneFlat(DEFAULT_VCUBE_BINDINGS),
 			savedPresets: {}
+		},
+		drill: {
+			mode: 'set',
+			set: 'PLL',
+			selectedIds: [],
+			customAlg: "R U R' U' R' F R2 U' R' U' R U R' F'",
+			weakSet: 'AUTO'
+		},
+		tools: {
+			enabled: null // null = ALL tools enabled by default
 		}
 	};
 
@@ -112,6 +122,16 @@
 				preset: config.vcube.preset,
 				bindings: normalizeVcubeBindings(config.vcube.bindings),
 				savedPresets: normalizeSavedPresets(config.vcube.savedPresets)
+			},
+			drill: {
+				mode: config.drill.mode === 'custom' ? 'custom' : 'set',
+				set: config.drill.set || 'PLL',
+				selectedIds: Array.isArray(config.drill.selectedIds) ? config.drill.selectedIds.slice() : [],
+				customAlg: typeof config.drill.customAlg === 'string' ? config.drill.customAlg : '',
+				weakSet: config.drill.weakSet || 'AUTO'
+			},
+			tools: {
+				enabled: Array.isArray(config.tools.enabled) ? config.tools.enabled.slice() : null
 			}
 		};
 	}
@@ -128,6 +148,19 @@
 			if (v.savedPresets && typeof v.savedPresets === 'object') {
 				config.vcube.savedPresets = normalizeSavedPresets(v.savedPresets);
 			}
+		}
+		var d = incoming.drill;
+		if (d && typeof d === 'object') {
+			if (d.mode === 'set' || d.mode === 'custom') config.drill.mode = d.mode;
+			if (/^(OLL|PLL|CMLL|COLL|ZBLL)$/.test(d.set || '')) config.drill.set = d.set;
+			if (Array.isArray(d.selectedIds)) config.drill.selectedIds = d.selectedIds.slice();
+			if (typeof d.customAlg === 'string') config.drill.customAlg = d.customAlg;
+			if (/^(AUTO|OLL|PLL|CMLL|COLL|ZBLL)$/.test(d.weakSet || '')) config.drill.weakSet = d.weakSet;
+		}
+		var t = incoming.tools;
+		if (t && typeof t === 'object') {
+			if (t.enabled === null) config.tools.enabled = null;
+			else if (Array.isArray(t.enabled)) config.tools.enabled = t.enabled.map(String);
 		}
 	}
 
@@ -181,14 +214,22 @@
 	}
 
 	function updateConfig(section, patch) {
-		if (section !== 'vcube' || !patch) return config;
-		if (patch.enabled !== undefined) config.vcube.enabled = !!patch.enabled;
-		if (patch.preset !== undefined) config.vcube.preset = String(patch.preset);
-		if (patch.bindings && typeof patch.bindings === 'object') {
-			config.vcube.bindings = normalizeVcubeBindings(patch.bindings);
-		}
-		if (patch.savedPresets && typeof patch.savedPresets === 'object') {
-			config.vcube.savedPresets = normalizeSavedPresets(patch.savedPresets);
+		if (!patch) return config;
+		if (section === 'vcube') {
+			if (patch.enabled !== undefined) config.vcube.enabled = !!patch.enabled;
+			if (patch.preset !== undefined) config.vcube.preset = String(patch.preset);
+			if (patch.bindings && typeof patch.bindings === 'object') {
+				config.vcube.bindings = normalizeVcubeBindings(patch.bindings);
+			}
+			if (patch.savedPresets && typeof patch.savedPresets === 'object') {
+				config.vcube.savedPresets = normalizeSavedPresets(patch.savedPresets);
+			}
+		} else if (section === 'drill') {
+			mergeIncoming({ drill: patch });
+		} else if (section === 'tools') {
+			mergeIncoming({ tools: patch });
+		} else {
+			return config;
 		}
 		saveConfig();
 		emit('config', config, section);
@@ -1131,11 +1172,12 @@
 		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
+		'cstppMetronome', 'cstppMetronomeTps', 'cstppAutoBackup',
 		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs',
-		'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
+		'giiScrSound', 'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
 	];
 	var CUSTOM_VRCMP_SET = { beginner: 1, zz: 1, zzline: 1, '3bld': 1 };
-	var CUSTOM_SCRTYPE_SET = { crossprac: 1, xcrossprac: 1, f2lprac: 1 };
+	var CUSTOM_SCRTYPE_SET = { crossprac: 1, xcrossprac: 1, f2lprac: 1, weakalg: 1, algdrill: 1 };
 
 	function sanitizePropsForVanilla() {
 		if (typeof localStorage === 'undefined') return;
@@ -1495,10 +1537,10 @@
 				}
 			}
 			if (loadedInspCnt > 0) emit('inspStoreUpdated', loadedInspCnt);
-		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'config_saved') &&
+		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'config_saved' || ev.data.type === 'backup_saved' || ev.data.type === 'backups_loaded') &&
 			ev.data.data && ev.data.data.reqId) {
 			var fn = pendingBatchResolvers[ev.data.data.reqId];
-			if (fn) fn();
+			if (fn) fn(ev.data.data);
 		} else if (ev.data.type === 'query_cube_battery' && ev.data.data) {
 			handleBatteryQuery(ev.data.data.reqId);
 		} else if (ev.data.type === 'cube_action' && ev.data.data) {
@@ -2366,7 +2408,46 @@
 				partToHtml(parts[2], 'smrtScrAct');
 		}
 
+		var sharedAudioCtx = null;
+		function playOfflineTone(freq, durMs, gainVal, type, freqEnd) {
+			try {
+				var AC = window.AudioContext || window.webkitAudioContext;
+				if (!AC) return;
+				if (!sharedAudioCtx) sharedAudioCtx = new AC();
+				if (sharedAudioCtx.state === 'suspended' && sharedAudioCtx.resume) sharedAudioCtx.resume();
+				var t0 = sharedAudioCtx.currentTime;
+				var osc = sharedAudioCtx.createOscillator();
+				var g = sharedAudioCtx.createGain();
+				osc.type = type || 'sine';
+				osc.frequency.setValueAtTime(freq, t0);
+				if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + durMs / 1000);
+				g.gain.setValueAtTime(gainVal || 0.08, t0);
+				g.gain.exponentialRampToValueAtTime(0.0001, t0 + durMs / 1000);
+				osc.connect(g);
+				g.connect(sharedAudioCtx.destination);
+				osc.start(t0);
+				osc.stop(t0 + durMs / 1000 + 0.01);
+			} catch (e) {}
+		}
+
+		// Register 3.2 SmartCube Scramble Sound option (vrc)
+		if (typeof kernel !== 'undefined' && kernel.regProp) {
+			var isRuSS = isRuLocale();
+			registerOptionHelp(
+				'giiScrSound',
+				isRuSS ? 'Звук скрамбла смарткуба' : 'SmartCube scramble sound',
+				isRuSS
+					? 'Издаёт тихий низкий сигнал при ошибочном ходе во время скрамбла смарткуба и мягкий высокий сигнал, когда куб полностью заскрэмблен.'
+					: 'Plays a soft low beep on a wrong move while scrambling a SmartCube, and a gentle chime once the cube is fully scrambled.'
+			);
+			kernel.regProp('vrc', 'giiScrSound', 0, isRuSS ? 'Звук скрамбла смарткуба' : 'SmartCube scramble sound', [false], 1);
+		}
+		var lastScrWasComplete = false;
+		var lastScrWasWrong = false;
+
 		scrHinter.setScramble = function (scr) {
+			lastScrWasComplete = false;
+			lastScrWasWrong = false;
 			parseLocalScramble(scr);
 			return origSetScramble.apply(this, arguments);
 		};
@@ -2380,12 +2461,19 @@
 				tools.getCurPuzzle() != puzzle || timer.getCurTime() != 0 || timer.status() > 0) {
 				return;
 			}
+			var soundOn = !!(typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('giiScrSound', false));
 			// Always prefer matching the original scramble first so undoing a wrong move (e.g. R -> R')
 			// immediately restores the original scramble even if recovery genScr started with R'
 			var toMoveRaw = checkInSeq(state, null, rawScr, puzzle);
 			if (toMoveRaw != null) {
 				genState = null;
 				genScr = null;
+				lastScrWasWrong = false;
+				var isDone = toMoveRaw.indexOf(':') === -1;
+				if (soundOn && isDone && !lastScrWasComplete) {
+					playOfflineTone(880, 120, 0.09, 'sine', 1175);
+				}
+				lastScrWasComplete = isDone;
 				kernel.pushSignal('scrfix', scrToHtml(toMoveRaw));
 				return;
 			}
@@ -2402,6 +2490,11 @@
 				toMoveFix = checkInSeq(state, genState, genScr, puzzle);
 			}
 			if (toMoveFix != null) {
+				if (soundOn && !lastScrWasWrong) {
+					playOfflineTone(250, 75, 0.08, 'triangle');
+				}
+				lastScrWasWrong = true;
+				lastScrWasComplete = false;
 				kernel.pushSignal('scrfix', scrToHtml(toMoveFix));
 			}
 		};
@@ -2658,6 +2751,377 @@
 		}
 	}
 
+	// =========================================================================
+	// 4.2 TPS Metronome (Lookahead) & 4.1 Local Auto-Backups (chrome.storage.local)
+	// =========================================================================
+	var metroAudioCtx = null;
+	var metroTimerId = null;
+	var metroRunning = false;
+	var metroTicks = 0;
+
+	function playMetroClick() {
+		metroTicks++;
+		try {
+			var AC = window.AudioContext || window.webkitAudioContext;
+			if (!AC) return;
+			if (!metroAudioCtx) metroAudioCtx = new AC();
+			if (metroAudioCtx.state === 'suspended' && metroAudioCtx.resume) metroAudioCtx.resume();
+			var t0 = metroAudioCtx.currentTime;
+			var osc = metroAudioCtx.createOscillator();
+			var g = metroAudioCtx.createGain();
+			osc.type = 'triangle';
+			osc.frequency.setValueAtTime(1050, t0);
+			osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.025);
+			g.gain.setValueAtTime(0.09, t0);
+			g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.028);
+			osc.connect(g);
+			g.connect(metroAudioCtx.destination);
+			osc.start(t0);
+			osc.stop(t0 + 0.032);
+		} catch (e) {}
+	}
+
+	function getMetronomeTps() {
+		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('cstppMetronomeTps', 4) : 4;
+		var n = parseInt(raw, 10);
+		if (!isFinite(n) || n < 1) return 4;
+		if (n > 12) return 12;
+		return n;
+	}
+
+	function startMetronome() {
+		stopMetronome();
+		var enabled = !!(typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('cstppMetronome', false));
+		if (!enabled) return;
+		var tps = getMetronomeTps();
+		var intervalMs = Math.max(80, Math.round(1000 / tps));
+		metroRunning = true;
+		playMetroClick();
+		metroTimerId = setInterval(playMetroClick, intervalMs);
+	}
+
+	function stopMetronome() {
+		metroRunning = false;
+		if (metroTimerId) {
+			clearInterval(metroTimerId);
+			metroTimerId = null;
+		}
+	}
+
+	var autoBackupSolveCnt = 0;
+	var lastAutoBackupTs = 0;
+
+	function createBackupSnapshot(reason) {
+		if (typeof storage === 'undefined' || typeof storage.exportAll !== 'function') {
+			return Promise.resolve({ ok: false });
+		}
+		return Promise.resolve(storage.exportAll()).then(function (data) {
+			if (!data || typeof data !== 'object') return { ok: false };
+			var solveCount = 0;
+			var sessionCount = 0;
+			for (var k in data) {
+				if (/^session\d+$/.test(k) && Array.isArray(data[k])) {
+					sessionCount++;
+					solveCount += data[k].length;
+				}
+			}
+			var jsonStr = JSON.stringify(data);
+			var compressed = (typeof LZString !== 'undefined' && LZString.compressToUTF16)
+				? LZString.compressToUTF16(jsonStr) : jsonStr;
+			var snap = {
+				id: 'bk_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+				ts: Date.now(),
+				reason: reason || 'auto',
+				solves: solveCount,
+				sessions: sessionCount,
+				compressed: typeof LZString !== 'undefined' && !!LZString.compressToUTF16,
+				payload: compressed
+			};
+			return new Promise(function (resolve) {
+				var reqId = ++batchReqSeq;
+				var done = false;
+				var finish = function (res) {
+					if (done) return;
+					done = true;
+					delete pendingBatchResolvers[reqId];
+					resolve(res || { ok: true, id: snap.id });
+				};
+				pendingBatchResolvers[reqId] = finish;
+				setTimeout(function () { finish({ ok: true, id: snap.id }); }, 1500);
+				try {
+					window.postMessage({
+						__cstppBridge: true,
+						type: 'save_backup_snapshot',
+						data: { reqId: reqId, snapshot: snap }
+					}, '*');
+				} catch (e) {
+					finish({ ok: false });
+				}
+			});
+		});
+	}
+
+	function listBackupSnapshots() {
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function (res) {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve((res && Array.isArray(res.list)) ? res.list : []);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(function () { finish({ list: [] }); }, 1200);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'request_backups',
+					data: { reqId: reqId }
+				}, '*');
+			} catch (e) {
+				finish({ list: [] });
+			}
+		});
+	}
+
+	function deleteBackupSnapshot(id) {
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function (res) {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve((res && Array.isArray(res.list)) ? res.list : []);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(function () { finish({ list: [] }); }, 1200);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'delete_backup_snapshot',
+					data: { reqId: reqId, id: id }
+				}, '*');
+			} catch (e) {
+				finish({ list: [] });
+			}
+		});
+	}
+
+	function restoreBackupSnapshot(snap) {
+		if (!snap || !snap.payload || typeof storage === 'undefined' || typeof storage.importAll !== 'function') {
+			return Promise.resolve(false);
+		}
+		try {
+			var raw = snap.compressed && typeof LZString !== 'undefined' && LZString.decompressFromUTF16
+				? LZString.decompressFromUTF16(snap.payload) : snap.payload;
+			var obj = JSON.parse(raw);
+			if (!obj || typeof obj !== 'object') return Promise.resolve(false);
+			return Promise.resolve(storage.importAll(obj)).then(function () {
+				return true;
+			}, function () { return false; });
+		} catch (e) {
+			return Promise.resolve(false);
+		}
+	}
+
+	function openBackupsDialog() {
+		var isRu = isRuLocale();
+		var box = document.createElement('div');
+		box.className = 'cstpp-backups-dlg';
+
+		var topBar = document.createElement('div');
+		topBar.className = 'cstpp-backups-bar';
+		var btnNow = document.createElement('button');
+		btnNow.type = 'button';
+		btnNow.textContent = isRu ? '+ Создать бэкап сейчас' : '+ Backup now';
+		topBar.appendChild(btnNow);
+		var statusSp = document.createElement('span');
+		statusSp.className = 'cstpp-backups-status';
+		topBar.appendChild(statusSp);
+		box.appendChild(topBar);
+
+		var listDiv = document.createElement('div');
+		listDiv.className = 'cstpp-backups-list';
+		box.appendChild(listDiv);
+
+		function renderList(snaps) {
+			listDiv.innerHTML = '';
+			if (!snaps || !snaps.length) {
+				var emp = document.createElement('div');
+				emp.className = 'cstpp-backups-empty';
+				emp.textContent = isRu ? 'Локальных бэкапов пока нет.' : 'No local backups yet.';
+				listDiv.appendChild(emp);
+				return;
+			}
+			for (var i = 0; i < snaps.length; i++) {
+				(function (sn) {
+					var row = document.createElement('div');
+					row.className = 'cstpp-backups-row';
+					var dt = new Date(sn.ts || 0);
+					var dateStr = isNaN(dt.getTime()) ? '-' : dt.toLocaleString();
+					var meta = document.createElement('span');
+					meta.className = 'cstpp-backups-meta';
+					meta.textContent = dateStr + ' · ' + (sn.solves || 0) + (isRu ? ' сб.' : ' solves') + ' (' + (sn.reason === 'manual' ? (isRu ? 'ручн.' : 'manual') : 'auto') + ')';
+					row.appendChild(meta);
+
+					var bRest = document.createElement('button');
+					bRest.type = 'button';
+					bRest.textContent = isRu ? 'Восстановить' : 'Restore';
+					bRest.addEventListener('click', function () {
+						var msg = isRu
+							? 'Восстановить этот бэкап (' + (sn.solves || 0) + ' сборок) и перезагрузить страницу?'
+							: 'Restore this backup (' + (sn.solves || 0) + ' solves) and reload the page?';
+						if (typeof confirm === 'function' && !confirm(msg)) return;
+						bRest.disabled = true;
+						restoreBackupSnapshot(sn).then(function (ok) {
+							if (ok && typeof location !== 'undefined' && location.reload) location.reload();
+							else {
+								bRest.disabled = false;
+								statusSp.textContent = isRu ? 'Ошибка восстановления' : 'Restore failed';
+							}
+						});
+					});
+					var bDel = document.createElement('button');
+					bDel.type = 'button';
+					bDel.textContent = '✕';
+					bDel.title = isRu ? 'Удалить' : 'Delete';
+					bDel.addEventListener('click', function () {
+						deleteBackupSnapshot(sn.id).then(renderList);
+					});
+					row.appendChild(bRest);
+					row.appendChild(bDel);
+					listDiv.appendChild(row);
+				})(snaps[i]);
+			}
+		}
+
+		btnNow.addEventListener('click', function () {
+			btnNow.disabled = true;
+			statusSp.textContent = isRu ? 'Сохранение…' : 'Saving…';
+			createBackupSnapshot('manual').then(function () {
+				btnNow.disabled = false;
+				statusSp.textContent = isRu ? '✓ Сохранено' : '✓ Saved';
+				listBackupSnapshots().then(renderList);
+			});
+		});
+
+		listBackupSnapshots().then(renderList);
+
+		if (typeof kernel !== 'undefined' && typeof kernel.showDialog === 'function') {
+			var $c = (typeof $ === 'function') ? $(box) : box;
+			kernel.showDialog([$c, $.noop, $.noop], 'cstpp_backups', isRu ? 'Локальные бэкапы csTimer++' : 'csTimer++ Local Backups');
+		}
+	}
+
+	function injectBackupsOptionButton() {
+		var optTable = document.querySelector && document.querySelector('table.opttable');
+		if (!optTable) return;
+		if (optTable.querySelector && optTable.querySelector('.cstpp-backups-opt-row')) return;
+		var autoCb = optTable.querySelector && optTable.querySelector('input[name="cstppAutoBackup"]');
+		if (!autoCb) return;
+		var anchorRow = autoCb.closest ? autoCb.closest('tr') : null;
+		if (!anchorRow || !anchorRow.parentNode) return;
+		var isRu = isRuLocale();
+		var tr = document.createElement('tr');
+		tr.className = 'cstpp-backups-opt-row';
+		var td1 = document.createElement('td');
+		td1.colSpan = 2;
+		var btn = document.createElement('input');
+		btn.type = 'button';
+		btn.value = isRu ? 'Управление локальными бэкапами…' : 'Manage Local Backups…';
+		btn.addEventListener('click', openBackupsDialog);
+		td1.appendChild(btn);
+		var helpSpan = document.createElement('span');
+		helpSpan.className = 'click opthelp';
+		helpSpan.setAttribute('data', 'cstppBackupsBtn');
+		helpSpan.textContent = ' [?] ';
+		helpSpan.addEventListener('click', function () {
+			var reg = optHelpRegistry['cstppBackupsBtn'];
+			if (!reg) return;
+			if (helpSpan.textContent.trim() === '[?]') {
+				helpSpan.innerHTML = '<br> [?] ' + reg.text;
+			} else {
+				helpSpan.textContent = ' [?] ';
+			}
+		});
+		td1.appendChild(helpSpan);
+		var td2 = document.createElement('td');
+		td2.className = 'sr';
+		tr.appendChild(td1);
+		tr.appendChild(td2);
+		anchorRow.parentNode.insertBefore(tr, anchorRow.nextSibling);
+	}
+
+	function installMetronomeAndBackups() {
+		if (CSTPP._metroBackupInstalled) return;
+		CSTPP._metroBackupInstalled = true;
+		var isRu = isRuLocale();
+
+		if (typeof kernel !== 'undefined' && kernel.regProp) {
+			registerOptionHelp(
+				'cstppMetronome',
+				isRu ? 'TPS-метроном (Lookahead)' : 'TPS metronome (Lookahead)',
+				isRu
+					? 'Воспроизводит оффлайн-метроном во время сборки с заданной частотой ходов в секунду для тренировки плавного lookahead и повышения Fluency %.'
+					: 'Plays an offline WebAudio metronome during solves at your target TPS to train smooth lookahead and raise Fluency %.'
+			);
+			registerOptionHelp(
+				'cstppMetronomeTps',
+				isRu ? 'Скорость метронома (TPS)' : 'Metronome speed (TPS)',
+				isRu
+					? 'Частота ударов метронома в ходах в секунду (от 1 до 12 TPS, по умолчанию 4).'
+					: 'Metronome beat rate in turns per second (1 to 12 TPS, default 4).'
+			);
+			registerOptionHelp(
+				'cstppAutoBackup',
+				isRu ? 'Авто-бэкапы сессий' : 'Auto session backups',
+				isRu
+					? 'Периодически сохраняет сжатые локальные снапшоты ваших сессий (до 5 последних) в хранилище расширения для защиты от сброса кэша браузера.'
+					: 'Periodically saves compressed local session snapshots (up to 5 latest) in extension storage to protect against accidental browser cache resets.'
+			);
+			registerOptionHelp(
+				'cstppBackupsBtn',
+				isRu ? 'Управление локальными бэкапами' : 'Manage local backups',
+				isRu
+					? 'Открывает список сохранённых локальных снапшотов csTimer++: можно создать бэкап вручную или восстановить любой прошлый снапшот в один клик.'
+					: 'Opens your saved csTimer++ local snapshots to create a manual backup or restore any previous snapshot in one click.'
+			);
+
+			kernel.regProp('timer', 'cstppMetronome', 0, isRu ? 'TPS-метроном (Lookahead)' : 'TPS metronome (Lookahead)', [false], 1);
+			kernel.regProp('timer', 'cstppMetronomeTps', 2, isRu ? 'Скорость метронома (TPS)' : 'Metronome speed (TPS)', [4, 1, 12], 1);
+			kernel.regProp('kernel', 'cstppAutoBackup', 0, isRu ? 'Авто-бэкапы сессий' : 'Auto session backups', [true], 1);
+		}
+
+		if (typeof kernel !== 'undefined' && kernel.regListener) {
+			kernel.regListener('cstppMetroSt', 'timerStatus', function (sig, st) {
+				if (st >= 1) startMetronome();
+				else stopMetronome();
+			});
+			kernel.regListener('cstppMetroProp', 'property', function () {
+				if (metroRunning) startMetronome();
+			}, /^(?:cstppMetronome|cstppMetronomeTps)$/);
+			kernel.regListener('cstppBackupDlg', 'dialog', function (sig, val) {
+				if (val === 'option') {
+					injectBackupsOptionButton();
+					setTimeout(injectBackupsOptionButton, 0);
+				}
+			});
+			kernel.regListener('cstppAutoBkSolve', 'timestd', function () {
+				var on = !!(kernel.getProp && kernel.getProp('cstppAutoBackup', true));
+				if (!on) return;
+				autoBackupSolveCnt++;
+				var now = Date.now();
+				if (autoBackupSolveCnt >= 15 && (now - lastAutoBackupTs) > 120000) {
+					autoBackupSolveCnt = 0;
+					lastAutoBackupTs = now;
+					createBackupSnapshot('auto').catch(function () {});
+				}
+			});
+		}
+	}
+
 	function flushReady() {
 		if (csTimerReady) return;
 		csTimerReady = true;
@@ -2669,6 +3133,7 @@
 		installSmartScrHinterFix();
 		installGyroExportImportHook();
 		installCubeBatteryTracker();
+		installMetronomeAndBackups();
 		var q = readyQueue.slice();
 		readyQueue = [];
 		for (var i = 0; i < q.length; i++) {
@@ -2681,7 +3146,21 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.1.1',
+		version: '1.2.0',
+		metronome: {
+			start: startMetronome,
+			stop: stopMetronome,
+			isRunning: function () { return metroRunning; },
+			getTicks: function () { return metroTicks; },
+			getTps: getMetronomeTps
+		},
+		backups: {
+			create: createBackupSnapshot,
+			list: listBackupSnapshots,
+			remove: deleteBackupSnapshot,
+			restore: restoreBackupSnapshot,
+			openDialog: openBackupsDialog
+		},
 		DEFAULT_VCUBE_BINDINGS: DEFAULT_VCUBE_BINDINGS,
 		normalizeVcubeMoveName: normalizeVcubeMoveName,
 		normalizeVcubeBindings: normalizeVcubeBindings,

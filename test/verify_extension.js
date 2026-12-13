@@ -341,12 +341,23 @@ function createCsTimerEnv(langFile) {
 	ctx.csTimerWorker = { getScramble: (args, cb) => { cb('WORKER_FALLBACK'); return 99; } };
 	let origCbOrder = [];
 	ctx.GiikerCube = {
-		regCubeModel: (m) => { for (const p of m.prefix) regModels[p] = m; },
+		regCubeModel: (m) => {
+			const pfxs = Array.isArray(m.prefix) ? m.prefix : [m.prefix];
+			for (const p of pfxs) regModels[p] = m;
+		},
 		isConnected: () => true,
 		dataViewToBytes: (dv) => {
 			const out = [];
 			for (let i = 0; i < dv.byteLength; i++) out.push(dv.getUint8(i));
 			return out;
+		},
+		crc16modbus: (data) => {
+			let crc = 0xFFFF;
+			for (let i = 0; i < data.length; i++) {
+				crc ^= data[i];
+				for (let j = 0; j < 8; j++) crc = (crc & 1) ? ((crc >> 1) ^ 0xA001) : (crc >> 1);
+			}
+			return crc & 0xFFFF;
 		},
 		callback: (fl, prev) => { origCbOrder.push(prev && prev.length ? 'origCb:' + prev[0] : 'origCb:sync'); },
 		onDisconnect: () => {}
@@ -384,6 +395,7 @@ function createCsTimerEnv(langFile) {
 		'content/three-gl.js',
 		'content/core.js',
 		'content/gan-gyro-driver.js',
+		'content/moyu-qiyi-driver.js',
 		'content/smartcube-3d.js',
 		'content/gif-encoder.js',
 		'content/cubedb-recons.js',
@@ -3823,7 +3835,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.0.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.1.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3838,7 +3850,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.0.0', 'Popup displays version v1.0.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.1.0', 'Popup displays version v1.1.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4315,6 +4327,160 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] Autorecon timeline 2-sub-split (Recog+Exec, zero red pauses) & F2L-only cross face detection');
 	} catch (err) {
 		console.error('  [FAIL] Autorecon timeline Recog/Exec & F2L cross face test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 66. MoYu (WCU_MY3 / WCU_MY22 2x2 / MHC) & QiYi (QY-QYSC / XMD-TornadoV4-i) drivers: gyro, moves, 2x2, MAC & battery
+	try {
+		const env66 = createCsTimerEnv('lang/en-us.js');
+		const ctx66 = env66.ctx;
+		const pp66 = ctx66.__CSTIMER_PP__;
+		const drv = pp66.moyuQiyiDriver;
+		assert(drv && drv.moyu32 && drv.moyuMhc && drv.qiyi, 'moyuQiyiDriver API exposed');
+
+		// 1) All prefixes registered cleanly into GiikerCube
+		for (const pfx of ['WCU_MY3', 'WCU_MY22', 'WCU_', '^S', 'MHC', 'QY-QYSC', 'XMD-TornadoV4-i', 'XMD-TornadoV4']) {
+			assert(env66.regModels[pfx], 'Registered cube model prefix: ' + pfx);
+		}
+
+		// 2) Smart MAC inference for MoYu32/33/22 and QiYi / Tornado V4 AI
+		assert.strictEqual(drv.moyu32.inferDefaultMac('WCU_MY32_A388'), 'CF:30:16:00:A3:88');
+		assert.strictEqual(drv.moyu32.inferDefaultMac('WCU_MY33_AF9E'), 'CF:30:16:02:AF:9E');
+		assert.strictEqual(drv.moyu32.inferDefaultMac('WCU_MY22_1037'), 'CF:30:16:01:10:37');
+		assert.strictEqual(drv.qiyi.inferDefaultMac('XMD-TornadoV4-i-034C '), 'CC:A6:00:00:03:4C');
+		assert.strictEqual(drv.qiyi.inferDefaultMac('QY-QYSC-A-1234'), 'CC:A2:00:00:12:34');
+		assert.strictEqual(drv.qiyi.inferDefaultMac('QY-QYSC-S-A0E6'), 'CC:A3:00:00:A0:E6');
+
+		// Collect emitted gyro quaternions & GiikerCube callbacks
+		const gyros66 = [];
+		pp66.on('gyro', (q) => gyros66.push({ x: q.x, y: q.y, z: q.z, w: q.w }));
+		const cbLog66 = [];
+		const prevCb66 = ctx66.GiikerCube.callback;
+		ctx66.GiikerCube.callback = function (fl, prev, ts, hw, puz) {
+			cbLog66.push({ fl, prev: prev.slice(), hw, puz });
+			return prevCb66.apply(this, arguments);
+		};
+
+		// 3) MoYu32 0xAB (171) Gyroscope quaternion decoding (4x int32 LE / 2^30) + GAN->Three.js mapping
+		drv.moyu32.resetTestState();
+		assert.strictEqual(drv.moyu32.isGyroSupported(), false, 'MoYu32 starts with lazy gyroSupported=false');
+		const myGyroBuf = new ArrayBuffer(20);
+		const myGyroDV = new DataView(myGyroBuf);
+		const SCALE30 = 1073741824;
+		myGyroDV.setUint8(0, 171);
+		myGyroDV.setInt32(1, Math.round(0.70710678 * SCALE30), true);  // gw
+		myGyroDV.setInt32(5, Math.round(0.0 * SCALE30), true);         // gx
+		myGyroDV.setInt32(9, Math.round(0.70710678 * SCALE30), true);  // gy (GAN +Y=B -> Three -Z)
+		myGyroDV.setInt32(13, Math.round(0.0 * SCALE30), true);        // gz (GAN +Z=U -> Three +Y)
+		drv.moyu32.parseData(Array.from(new Uint8Array(myGyroBuf)), 'WCU_MY32_A388');
+		assert.strictEqual(drv.moyu32.isGyroSupported(), true, 'MoYu32 flips gyroSupported=true on 0xAB');
+		assert.strictEqual(gyros66.length, 1, 'MoYu32 emitted 1 gyro event');
+		assert(Math.abs(gyros66[0].w - 0.7071) < 1e-3 && Math.abs(gyros66[0].z + 0.7071) < 1e-3, 'MoYu32 gyro mapped to Three.js coords');
+
+		// 4) MoYu32 0xA4 (164) Battery update
+		drv.moyu32.parseData([164, 91, 0, 0, 0, 0], 'WCU_MY32_A388');
+		assert.strictEqual(pp66.getCubeBatteryState().level, 91, 'MoYu32 battery 0xA4 updates popup state');
+
+		// 5) MoYu32 2x2 (WCU_MY22_1037) facelet state (0xA3) + move (0xA5) -> valid 54-char facelet & puzzle='222'
+		drv.moyu32.resetTestState();
+		cbLog66.length = 0;
+		const solved2x2 = drv.parse2x2FaceletsTo54('UUUURRRRFFFFDDDDLLLLBBBB');
+		assert.strictEqual(solved2x2, ctx66.mathlib.SOLVED_FACELET, '2x2 solved 24-char converts to 54-char solved facelet');
+		let my22Bits = (163).toString(2).padStart(8, '0');
+		for (let f = 0; f < 6; f++) {
+			for (let s = 0; s < 4; s++) my22Bits += f.toString(2).padStart(3, '0');
+		}
+		my22Bits += (5).toString(2).padStart(8, '0');
+		my22Bits = my22Bits.padEnd(160, '0');
+		const my22StateBytes = [];
+		for (let i = 0; i < 160; i += 8) my22StateBytes.push(parseInt(my22Bits.slice(i, i + 8), 2));
+		drv.moyu32.parseData(my22StateBytes, 'WCU_MY22_1037');
+		assert.strictEqual(cbLog66.length, 1, 'MY22 state emitted init callback');
+		assert.strictEqual(cbLog66[0].puz, '222', 'MY22 reports puzzle 222');
+		assert.strictEqual(cbLog66[0].fl, ctx66.mathlib.SOLVED_FACELET, 'MY22 solved state maps to 54-char SOLVED_FACELET');
+		let my22MvBits = (165).toString(2).padStart(8, '0');
+		for (let t = 0; t < 6; t++) my22MvBits += (100).toString(2).padStart(16, '0');
+		my22MvBits += (6).toString(2).padStart(8, '0');
+		my22MvBits += (4).toString(2).padStart(3, '0'); // code 4 = R
+		my22MvBits = my22MvBits.padEnd(160, '0');
+		const my22MvBytes = [];
+		for (let i = 0; i < 160; i += 8) my22MvBytes.push(parseInt(my22MvBits.slice(i, i + 8), 2));
+		drv.moyu32.parseData(my22MvBytes, 'WCU_MY22_1037');
+		assert.strictEqual(cbLog66.length, 2, 'MY22 move emitted callback');
+		assert.strictEqual(cbLog66[1].prev[0], 'R ', 'MY22 code 4 decoded to R move');
+		assert.strictEqual(cbLog66[1].puz, '222', 'MY22 move carries puzzle 222');
+
+		// 6) MoYu Classic MHC 0x1004 Float32 Gyro + getBatteryLevel returns a Promise (never undefined!)
+		drv.moyuMhc.resetTestState();
+		gyros66.length = 0;
+		const mhcBuf = new ArrayBuffer(20);
+		const mhcDV = new DataView(mhcBuf);
+		mhcDV.setFloat32(4, 0.70710678, true); // fw
+		mhcDV.setFloat32(8, 0.0, true);        // fx
+		mhcDV.setFloat32(12, 0.0, true);       // fy
+		mhcDV.setFloat32(16, 0.70710678, true); // fz -> Three.js +Y
+		drv.moyuMhc.parseGyro(mhcDV);
+		assert.strictEqual(drv.moyuMhc.isGyroSupported(), true, 'MoYu MHC flips gyroSupported=true on 0x1004');
+		assert.strictEqual(gyros66.length, 1, 'MoYu MHC emitted 1 gyro event');
+		assert(Math.abs(gyros66[0].w - 0.7071) < 1e-3 && Math.abs(gyros66[0].y - 0.7071) < 1e-3, 'MoYu MHC gyro mapped to Three.js coords');
+		const mhcBatP = env66.regModels['MHC'].getBatteryLevel();
+		assert(mhcBatP && typeof mhcBatP.then === 'function', 'MoYu MHC getBatteryLevel returns a Promise');
+		await mhcBatP.catch(() => {});
+
+		// 7) QiYi / X-Man Tornado V4 AI 0xCC 0x10 CRC-verified Gyro + bad-CRC rejection + 0xFE hello/sync/battery
+		drv.qiyi.resetTestState();
+		gyros66.length = 0;
+		cbLog66.length = 0;
+		const qyGyro = new Uint8Array(16);
+		const qyGDV = new DataView(qyGyro.buffer);
+		qyGyro[0] = 0xCC; qyGyro[1] = 0x10;
+		qyGDV.setInt16(6, 0, false);    // ax
+		qyGDV.setInt16(8, 707, false);  // ay -> Three.js +Y
+		qyGDV.setInt16(10, 0, false);   // az
+		qyGDV.setInt16(12, 707, false); // aw
+		const qyCrc = ctx66.GiikerCube.crc16modbus(Array.from(qyGyro.slice(0, 14)));
+		qyGyro[14] = qyCrc & 0xFF;
+		qyGyro[15] = (qyCrc >> 8) & 0xFF;
+		drv.qiyi.parseDecryptedPacket(Array.from(qyGyro), 'XMD-TornadoV4-i-034C');
+		assert.strictEqual(drv.qiyi.isGyroSupported(), true, 'Tornado V4 AI flips gyroSupported=true on valid 0xCC 0x10');
+		assert.strictEqual(gyros66.length, 1, 'Tornado V4 AI emitted 1 gyro event');
+		assert(Math.abs(gyros66[0].y - 0.7071) < 1e-2 && Math.abs(gyros66[0].w - 0.7071) < 1e-2, 'Tornado V4 AI gyro mapped cleanly');
+		const badGyro = Array.from(qyGyro);
+		badGyro[14] ^= 0xFF;
+		drv.qiyi.parseDecryptedPacket(badGyro, 'XMD-TornadoV4-i-034C');
+		assert.strictEqual(gyros66.length, 1, 'Tornado V4 AI rejects corrupted 0xCC CRC packet');
+
+		// QiYi 0xFE opcode 0x2 (hello) -> facelets + immediate battery update (84%)
+		const qyHello = new Array(38).fill(0);
+		qyHello[0] = 0xFE; qyHello[1] = 38; qyHello[2] = 0x02;
+		qyHello[3] = 0; qyHello[4] = 0; qyHello[5] = 0x01; qyHello[6] = 0x00;
+		const solvedStr66 = ctx66.mathlib.SOLVED_FACELET;
+		for (let i = 0; i < 54; i++) {
+			const nib = 'LRDUFB'.indexOf(solvedStr66.charAt(i));
+			qyHello[7 + (i >> 1)] |= nib << ((i % 2) << 2);
+		}
+		qyHello[35] = 84;
+		const hCrc = ctx66.GiikerCube.crc16modbus(qyHello.slice(0, 36));
+		qyHello[36] = hCrc & 0xFF; qyHello[37] = (hCrc >> 8) & 0xFF;
+		drv.qiyi.parseDecryptedPacket(qyHello, 'XMD-TornadoV4-i-034C');
+		assert.strictEqual(cbLog66.length, 1, 'QiYi hello emitted cube callback');
+		assert.strictEqual(cbLog66[0].fl, solvedStr66, 'QiYi hello decoded solved facelets');
+		assert.strictEqual(pp66.getCubeBatteryState().level, 84, 'QiYi hello immediately updates battery popup (84%)');
+
+		// QiYi 0xFE opcode 0x4 (sync solved confirmation)
+		const qySync = new Array(38).fill(0);
+		qySync[0] = 0xFE; qySync[1] = 38; qySync[2] = 0x04;
+		qySync[5] = 0x02;
+		const sCrc = ctx66.GiikerCube.crc16modbus(qySync.slice(0, 36));
+		qySync[36] = sCrc & 0xFF; qySync[37] = (sCrc >> 8) & 0xFF;
+		drv.qiyi.parseDecryptedPacket(qySync, 'XMD-TornadoV4-i-034C');
+		assert.strictEqual(cbLog66.length, 2, 'QiYi opcode 0x4 sync emitted solved callback');
+
+		passed++;
+		console.log('  [PASS] MoYu (WCU_MY3/MY22 2x2/MHC) & QiYi (QY-QYSC/Tornado V4 AI) BLE drivers, gyro, 2x2 & battery');
+	} catch (err) {
+		console.error('  [FAIL] MoYu & QiYi SmartCube drivers test');
 		console.error(err);
 		process.exitCode = 1;
 	}

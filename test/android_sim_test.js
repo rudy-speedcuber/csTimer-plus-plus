@@ -27,6 +27,7 @@ const EXT_INJECT = [
 	'<script src="/ext/content/three-gl.js"></script>',
 	'<script src="/ext/content/core.js"></script>',
 	'<script src="/ext/content/gan-gyro-driver.js"></script>',
+	'<script src="/ext/content/moyu-qiyi-driver.js"></script>',
 	'<script src="/ext/content/smartcube-3d.js"></script>',
 	'<script src="/ext/content/gif-encoder.js"></script>',
 	'<script src="/ext/content/cubedb-recons.js"></script>',
@@ -46,7 +47,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.0.0',
+	version: '1.1.0',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -271,7 +272,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.0.0') throw new Error('Expected version 1.0.0, got ' + info.version);
+			if (info.version !== '1.1.0') throw new Error('Expected version 1.1.0, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -998,7 +999,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.0.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.1.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}
@@ -1011,7 +1012,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (idleActs !== 'connect_cube,open_options') throw new Error('Expected connect_cube,open_options, got ' + idleActs);
 
 			// 2) Live push to connected SmartCube state -> switches cleanly to Battery + Reset Gyro / Reset State
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.0.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.1.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			await sleep(80);
 			const p = await cdp.eval(`(() => {
 				const name = document.getElementById('cube-name').textContent;
@@ -1049,7 +1050,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (after.actions.join(',') !== 'reset_gyro,reset_state') throw new Error('Wrong actions: ' + JSON.stringify(after));
 
 			// Also verify 0 sentinel renders "…", NEVER "0%"!
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.0.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.1.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			const zeroPct = await cdp.eval(`document.getElementById('bat-pct').textContent`);
 			if (zeroPct !== '…') throw new Error('0 sentinel rendered as ' + zeroPct + ' instead of …');
 		});
@@ -1130,6 +1131,56 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (restored.vrcMP !== 'beginner' || restored.scrType !== 'crossprac' || restored.statsrc !== 'mcstpp_fluency' ||
 				restored.insTime !== 9 || restored.gyroReset !== 'D8' || restored.spaceBind !== 'Fw') {
 				throw new Error('Extension settings did not auto-restore after vanilla session: ' + JSON.stringify(restored));
+			}
+		});
+
+		await runTest('Android 9: MoYu (WCU_MY3/MY22/MHC) & QiYi (QY-QYSC/Tornado V4 AI) live gyro & battery integration', async () => {
+			const res = await cdp.eval(`(function () {
+				var pp = window.__CSTIMER_PP__;
+				var drv = pp && pp.moyuQiyiDriver;
+				if (!drv) return { ok: false, err: 'missing moyuQiyiDriver' };
+				var gyros = [];
+				pp.on('gyro', function (q) { gyros.push({ x: q.x, y: q.y, z: q.z, w: q.w }); });
+
+				// Feed MoYu32 0xAB gyro + 0xA4 battery
+				drv.moyu32.resetTestState();
+				var ab = new ArrayBuffer(20);
+				var abdv = new DataView(ab);
+				abdv.setUint8(0, 171);
+				abdv.setInt32(1, Math.round(0.70710678 * 1073741824), true);
+				abdv.setInt32(9, Math.round(0.70710678 * 1073741824), true);
+				drv.moyu32.parseData(Array.from(new Uint8Array(ab)), 'WCU_MY32_A388');
+				drv.moyu32.parseData([164, 77, 0, 0, 0, 0], 'WCU_MY32_A388');
+				var myBat = pp.getCubeBatteryState();
+				var myGyroOk = drv.moyu32.isGyroSupported();
+
+				// Feed QiYi Tornado V4 AI 0xCC 0x10 gyro + MAC check
+				drv.qiyi.resetTestState();
+				var cc = new Uint8Array(16);
+				var ccdv = new DataView(cc.buffer);
+				cc[0] = 0xCC; cc[1] = 0x10;
+				ccdv.setInt16(8, 707, false);
+				ccdv.setInt16(12, 707, false);
+				var crc = GiikerCube.crc16modbus(Array.from(cc.slice(0, 14)));
+				cc[14] = crc & 0xFF; cc[15] = (crc >> 8) & 0xFF;
+				drv.qiyi.parseDecryptedPacket(Array.from(cc), 'XMD-TornadoV4-i-034C');
+				var qyGyroOk = drv.qiyi.isGyroSupported();
+				var qyMac = drv.qiyi.inferDefaultMac('XMD-TornadoV4-i-034C ');
+				var my22Fl = drv.parse2x2FaceletsTo54('UUUURRRRFFFFDDDDLLLLBBBB');
+				drv.qiyi.resetTestState();
+
+				return {
+					ok: myGyroOk && qyGyroOk && gyros.length >= 2 && qyMac === 'CC:A6:00:00:03:4C' && my22Fl === mathlib.SOLVED_FACELET,
+					myGyroOk: myGyroOk,
+					qyGyroOk: qyGyroOk,
+					gyroCount: gyros.length,
+					myBat: myBat,
+					qyMac: qyMac
+				};
+			})()`);
+			console.log('         MoYu & QiYi live E2E:', JSON.stringify(res));
+			if (!res || !res.ok) {
+				throw new Error('MoYu & QiYi E2E check failed: ' + JSON.stringify(res));
 			}
 		});
 

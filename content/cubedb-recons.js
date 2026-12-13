@@ -3724,7 +3724,7 @@
 		// Method & Gyro badges
 		var mx = pad + 8 + lW + 14 + clkW + 10;
 		var hdrBadges = [formatMethodBadge(rec)];
-		if (isGyro) hdrBadges.push('GAN Gyro');
+		if (isGyro) hdrBadges.push('Gyro');
 		ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
 		for (var hb = 0; hb < hdrBadges.length; hb++) {
 			var bt = hdrBadges[hb];
@@ -4103,7 +4103,7 @@
 			mSp.textContent = rec.totalStm + ' STM / ' + rec.totalEtm + ' ETM · ' + rec.tps.toFixed(2) + ' TPS';
 			var bSp = document.createElement('span');
 			bSp.className = 'cstpp-recons-badge';
-			bSp.textContent = rec.sourceMode === 'gyro' ? 'GAN Gyro' : (rec.sourceMode === 'vcube' ? 'VCube' : 'Auto');
+			bSp.textContent = rec.sourceMode === 'gyro' ? 'Gyro' : (rec.sourceMode === 'vcube' ? 'VCube' : 'Auto');
 			header.appendChild(tSp);
 			header.appendChild(mSp);
 			header.appendChild(methodSel);

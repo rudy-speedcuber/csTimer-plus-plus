@@ -2664,7 +2664,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.0.0',
+		version: '1.1.0',
 		DEFAULT_VCUBE_BINDINGS: DEFAULT_VCUBE_BINDINGS,
 		normalizeVcubeMoveName: normalizeVcubeMoveName,
 		normalizeVcubeBindings: normalizeVcubeBindings,

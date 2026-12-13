@@ -15,6 +15,21 @@
 	var CSTPP = window.__CSTIMER_PP__;
 	if (!CSTPP) return;
 
+	function getLocale(isRuHint) {
+		if (typeof isRuHint === 'string' && /^(?:en|ru|es|ja)$/.test(isRuHint)) return isRuHint;
+		if (isRuHint === true) return 'ru';
+		if (CSTPP.getLocale) return CSTPP.getLocale();
+		return (typeof LANG_CUR !== 'undefined' && /^ru/i.test(String(LANG_CUR))) ? 'ru' : 'en';
+	}
+
+	function L(en, ru, es, ja, locHint) {
+		var loc = getLocale(locHint);
+		if (loc === 'ru' && ru !== undefined) return ru;
+		if (loc === 'es' && es !== undefined) return es;
+		if (loc === 'ja' && ja !== undefined) return ja;
+		return en;
+	}
+
 	var WIDE_BASE_ROT = [3, 15, 17, 1, 11, 23]; // U->y, R->x, F->z, D->y', L->x', B->z'
 	var URFDLB = 'URFDLB';
 	var LOWER_URFDLB = 'urfdlb';
@@ -2544,6 +2559,44 @@
 			'&alg=' + encodeCubeDbParam(alg);
 	}
 
+	function encodeAo1kParam(str) {
+		return encodeURIComponent(
+			String(str || '')
+				.replace(/-/g, '~-')
+				.replace(/'/g, '-')
+				.replace(/ /g, '_')
+		);
+	}
+
+	function toAo1kWideNotation(str) {
+		return String(str || '').split('\n').map(function (line) {
+			var cmtIdx = line.indexOf('//');
+			var body = cmtIdx >= 0 ? line.slice(0, cmtIdx) : line;
+			var cmt = cmtIdx >= 0 ? line.slice(cmtIdx) : '';
+			body = body.replace(/\b([URFDLB])w(?=['2]?(?:\s|$))/g, function (_, face) {
+				return face.toLowerCase();
+			});
+			return body + cmt;
+		}).join('\n');
+	}
+
+	function buildAo1kUrl(scrambleStr, steps, totalMs, totalStm, tps) {
+		var alg = toAo1kWideNotation(buildCubeDbAlgOnly(steps));
+		var scr = toAo1kWideNotation(scrambleStr || '');
+		var url = 'https://ao1k.com/recon?scramble=' + encodeAo1kParam(scr) +
+			'&solution=' + encodeAo1kParam(alg);
+		if (typeof totalMs === 'number' && totalMs > 0) {
+			url += '&time=' + encodeURIComponent(fmtSec(totalMs));
+		}
+		if (typeof totalStm === 'number' && totalStm > 0) {
+			url += '&stm=' + encodeURIComponent(String(totalStm));
+		}
+		if (typeof tps === 'number' && isFinite(tps) && tps > 0) {
+			url += '&tps=' + encodeURIComponent(tps.toFixed(2));
+		}
+		return url;
+	}
+
 	function countNonInspRotations(seq) {
 		var n = 0;
 		for (var i = 0; i < seq.length; i++) if (seq[i].isRot && !seq[i].isInspection) n++;
@@ -2587,7 +2640,474 @@
 		return count > 0 ? count : -1;
 	}
 
-	function resolveReconMoves(scrambleStr, rawTokens, gyroLog) {
+	var BRACKET_ROT_TO_XYZ = {
+		'[u]': 'y', '[r]': 'x', '[f]': 'z',
+		'[d]': "y'", '[l]': "x'", '[b]': "z'"
+	};
+
+	function invertMoveSuffix(suf) {
+		if (suf === '2') return '2';
+		return suf === "'" ? '' : "'";
+	}
+
+	/**
+	 * Normalize a single user-entered move token for the Recon Editor.
+	 * Enforces canonical Rw/Lw/Uw/Dw/Fw/Bw wide notation (normalizing lowercase r/l/u/d/f/b).
+	 */
+	function normalizeEditedMoveToken(rawTok) {
+		if (!rawTok || typeof rawTok !== 'string') return null;
+		var tok = rawTok.trim().replace(/[\u2018\u2019`]/g, "'");
+		if (!tok) return null;
+
+		// Bracket rotations [u] [r] [f] [d] [l] [b]
+		var bm = /^(\[[urfdlb]\])(['2]|2')?$/i.exec(tok);
+		if (bm) {
+			var bKey = bm[1].toLowerCase();
+			var mapped = BRACKET_ROT_TO_XYZ[bKey];
+			if (!mapped) return null;
+			var bSuf = bm[2] === "2'" ? '2' : (bm[2] || '');
+			var baseR = mapped.charAt(0);
+			var baseInv = mapped.length > 1;
+			var finalSuf = bSuf;
+			if (baseInv) {
+				finalSuf = bSuf === '2' ? '2' : invertMoveSuffix(bSuf);
+			}
+			return { str: baseR + finalSuf, isRot: true };
+		}
+
+		// Standard rotations x / y / z
+		var rm = /^([xyz])(['2]|2')?$/i.exec(tok);
+		if (rm) {
+			var rSuf = rm[2] === "2'" ? '2' : (rm[2] || '');
+			return { str: rm[1].toLowerCase() + rSuf, isRot: true };
+		}
+
+		// Slices M / E / S
+		var sm = /^([MES])(['2]|2')?$/.exec(tok);
+		if (sm) {
+			var sSuf = sm[2] === "2'" ? '2' : (sm[2] || '');
+			return { str: sm[1] + sSuf, isRot: false };
+		}
+
+		// Wide moves Rw/Lw/Uw/Dw/Fw/Bw OR lowercase r/l/u/d/f/b -> canonical Rw/Lw/Uw/Dw/Fw/Bw
+		var wm = /^([URFDLB])w(['2]|2')?$/.exec(tok) || /^([urfdlb])(['2]|2')?$/.exec(tok);
+		if (wm) {
+			var wSuf = wm[2] === "2'" ? '2' : (wm[2] || '');
+			return { str: wm[1].toUpperCase() + 'w' + wSuf, isRot: false };
+		}
+
+		// Outer face moves U / R / F / D / L / B
+		var om = /^([URFDLB])(['2]|2')?$/.exec(tok);
+		if (om) {
+			var oSuf = om[2] === "2'" ? '2' : (om[2] || '');
+			return { str: om[1] + oSuf, isRot: false };
+		}
+
+		return null;
+	}
+
+	function parseEditedMovesText(text) {
+		var lines = String(text || '').split(/\r?\n/);
+		var tokens = [];
+		for (var li = 0; li < lines.length; li++) {
+			var rawLine = lines[li];
+			var cmtIdx = rawLine.indexOf('//');
+			var comment = cmtIdx >= 0 ? rawLine.slice(cmtIdx + 2).trim().toLowerCase() : '';
+			var body = (cmtIdx >= 0 ? rawLine.slice(0, cmtIdx) : rawLine).trim();
+			if (!body) continue;
+			var isInspLine = /^inspection\b/.test(comment);
+			var parts = body.split(/\s+/);
+			for (var pi = 0; pi < parts.length; pi++) {
+				var p = parts[pi];
+				if (!p) continue;
+				var norm = normalizeEditedMoveToken(p);
+				if (!norm) {
+					return { ok: false, invalidToken: p, tokens: [] };
+				}
+				tokens.push({ str: norm.str, isRot: norm.isRot, isInspHint: isInspLine });
+			}
+		}
+		return { ok: true, tokens: tokens, invalidToken: null };
+	}
+
+	function assignTimestampsToEditedRange(newTokens, origSlice, fallbackStartTs, fallbackEndTs, forceInspection) {
+		var n = newTokens.length;
+		if (n === 0) return [];
+		var m = origSlice ? origSlice.length : 0;
+		var t0 = m > 0 ? Math.max(0, origSlice[0].ts || 0) : Math.max(0, fallbackStartTs || 0);
+		var t1 = m > 0 ? Math.max(t0, origSlice[m - 1].ts || 0) : Math.max(t0, fallbackEndTs || t0);
+		var out = new Array(n);
+		for (var i = 0; i < n; i++) {
+			var ts;
+			if (forceInspection) {
+				ts = 0;
+			} else if (m === n) {
+				ts = Math.max(0, origSlice[i].ts || 0);
+			} else if (n === 1) {
+				ts = t1;
+			} else {
+				ts = Math.round(t0 + (i / (n - 1)) * (t1 - t0));
+			}
+			out[i] = {
+				str: newTokens[i].str,
+				isRot: !!newTokens[i].isRot,
+				ts: ts,
+				isInspection: !!forceInspection
+			};
+		}
+		return out;
+	}
+
+	// --- Exact 24 x 54 Move Conjugation Table (built lazily from mathlib.CubieCube) ---
+	var _conjTableCache = null;
+	var _rotInvCache = null;
+
+	function getRotInvTable() {
+		if (_rotInvCache) return _rotInvCache;
+		if (typeof mathlib === 'undefined' || !mathlib.CubieCube || !mathlib.CubieCube.rotMult) return null;
+		var rm = mathlib.CubieCube.rotMult;
+		var inv = new Array(24);
+		for (var a = 0; a < 24; a++) {
+			for (var b = 0; b < 24; b++) {
+				if (rm[a][b] === 0) { inv[a] = b; break; }
+			}
+		}
+		_rotInvCache = inv;
+		return inv;
+	}
+
+	function getMoveConjTable() {
+		if (_conjTableCache) return _conjTableCache;
+		if (typeof mathlib === 'undefined' || !mathlib.CubieCube || !mathlib.CubieCube.rot2str) return null;
+		var CC = mathlib.CubieCube;
+		var allMoves = [];
+		var sufList = ['', "'", '2'];
+		var groups = [
+			{ cls: 'outer', bases: ['U', 'R', 'F', 'D', 'L', 'B'] },
+			{ cls: 'wide', bases: ['Rw', 'Lw', 'Uw', 'Dw', 'Fw', 'Bw'] },
+			{ cls: 'slice', bases: ['M', 'E', 'S'] },
+			{ cls: 'rot', bases: ['x', 'y', 'z'] }
+		];
+		var mClass = {};
+		for (var g = 0; g < groups.length; g++) {
+			for (var bi = 0; bi < groups[g].bases.length; bi++) {
+				for (var si = 0; si < sufList.length; si++) {
+					var mv = groups[g].bases[bi] + sufList[si];
+					allMoves.push(mv);
+					mClass[mv] = groups[g].cls;
+				}
+			}
+		}
+
+		var baseC = new CC();
+		baseC.ori = 0;
+		var seedScr = ['R', 'U', "F'", 'D2', 'L', "B'", 'U2', "R'"];
+		for (var s = 0; s < seedScr.length; s++) baseC.selfMoveStr(seedScr[s], false);
+
+		var mInfo = {};
+		for (var i = 0; i < allMoves.length; i++) {
+			var m = allMoves[i];
+			var c = new CC();
+			c.init(baseC.ca, baseC.ea);
+			c.ori = 0;
+			c.selfMoveStr(m, false);
+			mInfo[m] = { c: c, ori: c.ori, cls: mClass[m] };
+		}
+
+		var table = new Array(24);
+		for (var d = 0; d < 24; d++) {
+			var rStr = CC.rot2str[d] || '';
+			var rParts = rStr ? rStr.trim().split(/\s+/) : [];
+			var map = {};
+			for (var mi = 0; mi < allMoves.length; mi++) {
+				var mv0 = allMoves[mi];
+				var target = new CC();
+				target.init(baseC.ca, baseC.ea);
+				target.ori = d;
+				target.selfMoveStr(mv0, false);
+				var found = mv0;
+				for (var ci = 0; ci < allMoves.length; ci++) {
+					var cand = allMoves[ci];
+					if (mInfo[cand].cls !== mInfo[mv0].cls) continue;
+					if (!mInfo[cand].c.isEqual(target)) continue;
+					var cChk = new CC();
+					cChk.ori = mInfo[cand].ori;
+					for (var rp = 0; rp < rParts.length; rp++) {
+						if (rParts[rp]) cChk.selfMoveStr(rParts[rp], false);
+					}
+					if (cChk.ori === target.ori) {
+						found = cand;
+						break;
+					}
+				}
+				map[mv0] = found;
+			}
+			table[d] = map;
+		}
+		_conjTableCache = table;
+		return table;
+	}
+
+	function conjugateMoveByOriDelta(moveStr, oriOld, oriNew) {
+		if (!moveStr || oriOld === oriNew) return moveStr;
+		var tbl = getMoveConjTable();
+		var inv = getRotInvTable();
+		if (!tbl || !inv || !mathlib.CubieCube || !mathlib.CubieCube.rotMult) return moveStr;
+		var d = mathlib.CubieCube.rotMult[oriOld][inv[oriNew]];
+		var norm = normalizeEditedMoveToken(moveStr);
+		var key = norm ? norm.str : moveStr;
+		return (tbl[d] && tbl[d][key]) ? tbl[d][key] : key;
+	}
+
+	function conjugateMoveSliceByOriDelta(movesSlice, oriOld, oriNew) {
+		if (!movesSlice || !movesSlice.length) return [];
+		if (oriOld === oriNew) {
+			return movesSlice.map(function (m) {
+				return { str: m.str, isRot: !!m.isRot, ts: m.ts, isInspection: !!m.isInspection };
+			});
+		}
+		var tbl = getMoveConjTable();
+		var inv = getRotInvTable();
+		var d = (tbl && inv && mathlib.CubieCube && mathlib.CubieCube.rotMult)
+			? mathlib.CubieCube.rotMult[oriOld][inv[oriNew]] : 0;
+		var map = (tbl && tbl[d]) ? tbl[d] : null;
+		return movesSlice.map(function (m) {
+			var norm = normalizeEditedMoveToken(m.str);
+			var key = norm ? norm.str : m.str;
+			var nextStr = (map && map[key]) ? map[key] : key;
+			return {
+				str: nextStr,
+				isRot: isRotationMove(nextStr),
+				ts: m.ts,
+				isInspection: !!m.isInspection
+			};
+		});
+	}
+
+	function evalMovesCubieAndOri(scrambleStr, moveList) {
+		var CC = mathlib.CubieCube;
+		var c = new CC();
+		c.ori = 0;
+		var sp = String(scrambleStr || '').trim().split(/\s+/);
+		for (var s = 0; s < sp.length; s++) {
+			if (sp[s]) c.selfMoveStr(toCubieMoveStr(sp[s]), false);
+		}
+		for (var i = 0; i < (moveList || []).length; i++) {
+			var tok = typeof moveList[i] === 'string' ? moveList[i] : moveList[i].str;
+			if (tok) c.selfMoveStr(toCubieMoveStr(tok), false);
+		}
+		return { c: c, ori: c.ori };
+	}
+
+	/**
+	 * Replace a single rotation move at `moveGlobalIdx` with `newRotStr` (or remove it when `newRotStr === ''`)
+	 * and automatically conjugate ALL following moves so the physical solve stays 100% identical!
+	 * Example: changing `y` -> `y'` automatically turns subsequent `R` -> `L`, `Rw` -> `Lw`, `M'` -> `M`, etc.
+	 */
+	function replaceRotationAndConjugateTail(rec, moveGlobalIdx, newRotStr) {
+		if (!rec || !Array.isArray(rec.moves) || moveGlobalIdx < 0 || moveGlobalIdx >= rec.moves.length) {
+			return { ok: false, error: 'invalid_index', moves: null };
+		}
+		var targetMv = rec.moves[moveGlobalIdx];
+		if (!targetMv || !targetMv.isRot) {
+			return { ok: false, error: 'not_rotation', moves: null };
+		}
+		var cleanRot = String(newRotStr || '').trim();
+		var newRotObj = null;
+		if (cleanRot) {
+			var norm = normalizeEditedMoveToken(cleanRot);
+			if (!norm || !norm.isRot) {
+				return { ok: false, error: 'invalid_token', invalidToken: cleanRot, moves: null };
+			}
+			newRotObj = {
+				str: norm.str,
+				isRot: true,
+				ts: targetMv.ts,
+				isInspection: !!targetMv.isInspection
+			};
+		}
+
+		var prefix = rec.moves.slice(0, moveGlobalIdx);
+		var tail = rec.moves.slice(moveGlobalIdx + 1);
+		var stOld = evalMovesCubieAndOri(rec.scramble, prefix.concat([targetMv]));
+		var stNew = evalMovesCubieAndOri(rec.scramble, newRotObj ? prefix.concat([newRotObj]) : prefix);
+		var conjTail = conjugateMoveSliceByOriDelta(tail, stOld.ori, stNew.ori);
+
+		var nextMoves = prefix.map(function (m) {
+			return { str: m.str, isRot: !!m.isRot, ts: m.ts, isInspection: !!m.isInspection };
+		});
+		if (newRotObj) nextMoves.push(newRotObj);
+		for (var i = 0; i < conjTail.length; i++) nextMoves.push(conjTail[i]);
+
+		if (!nextMoves.length || !verifyEquivalence(rec.scramble, rec.rawTokens, nextMoves)) {
+			return { ok: false, error: 'mismatch', moves: nextMoves };
+		}
+		return { ok: true, error: null, moves: nextMoves };
+	}
+
+	function buildEditedMovesForStepReplace(rec, stepIndex, newLineText) {
+		if (!rec || !rec.steps || stepIndex < 0 || stepIndex >= rec.steps.length) {
+			return { ok: false, error: 'invalid_step', moves: null };
+		}
+		var parsed = parseEditedMovesText(newLineText);
+		if (!parsed.ok) {
+			return { ok: false, error: 'invalid_token', invalidToken: parsed.invalidToken, moves: null };
+		}
+		var step = rec.steps[stepIndex];
+		var isInspStep = !!step.isInspection;
+		if (isInspStep) {
+			for (var k = 0; k < parsed.tokens.length; k++) {
+				if (!parsed.tokens[k].isRot) {
+					return { ok: false, error: 'invalid_token', invalidToken: parsed.tokens[k].str, moves: null };
+				}
+			}
+		}
+
+		// Locate exact slice in rec.moves belonging to this step
+		var origMoves = rec.moves || [];
+		var startIdx = origMoves.length;
+		var endIdx = -1;
+		if (step.moves && step.moves.length > 0) {
+			startIdx = step.moves[0].globalIdx;
+			endIdx = step.moves[step.moves.length - 1].globalIdx;
+		} else {
+			// Empty step (e.g. skipped step or empty inspection): find insertion boundary from neighboring steps
+			var insertAt = 0;
+			for (var s = 0; s < stepIndex; s++) {
+				var prevSt = rec.steps[s];
+				if (prevSt && prevSt.moves && prevSt.moves.length > 0) {
+					insertAt = prevSt.moves[prevSt.moves.length - 1].globalIdx + 1;
+				}
+			}
+			startIdx = insertAt;
+			endIdx = insertAt - 1;
+		}
+
+		var prefix = origMoves.slice(0, startIdx);
+		var origSlice = endIdx >= startIdx ? origMoves.slice(startIdx, endIdx + 1) : [];
+		var tail = origMoves.slice(endIdx + 1);
+		var fbStart = startIdx > 0 ? (origMoves[startIdx - 1].ts || 0) : (step.startMs || 0);
+		var fbEnd = (endIdx + 1 < origMoves.length) ? (origMoves[endIdx + 1].ts || fbStart) : (step.endMs || rec.totalMs || fbStart);
+		var replaced = assignTimestampsToEditedRange(parsed.tokens, origSlice, fbStart, fbEnd, isInspStep);
+
+		// If the edited step reaches the same cubie state with a different ending orientation
+		// (e.g. user added/changed/removed a rotation inside this step or inspection),
+		// automatically conjugate all subsequent steps so they stay aligned!
+		var adjTail = tail;
+		var stOrigAfter = evalMovesCubieAndOri(rec.scramble, prefix.concat(origSlice));
+		var stNewAfter = evalMovesCubieAndOri(rec.scramble, prefix.concat(replaced));
+		if (stOrigAfter.c.isEqual(stNewAfter.c) && stOrigAfter.ori !== stNewAfter.ori) {
+			adjTail = conjugateMoveSliceByOriDelta(tail, stOrigAfter.ori, stNewAfter.ori);
+		}
+
+		var candidate = prefix.concat(replaced, adjTail);
+		if (!candidate.length) {
+			return { ok: false, error: 'mismatch', moves: null };
+		}
+		var valid = verifyEquivalence(rec.scramble, rec.rawTokens, candidate);
+		if (!valid) {
+			return { ok: false, error: 'mismatch', moves: candidate };
+		}
+		return { ok: true, error: null, moves: candidate, autoConjugated: stOrigAfter.ori !== stNewAfter.ori };
+	}
+
+	function buildEditedMovesFromFullText(rec, fullText) {
+		if (!rec) return { ok: false, error: 'invalid_rec', moves: null };
+		var parsed = parseEditedMovesText(fullText);
+		if (!parsed.ok) {
+			return { ok: false, error: 'invalid_token', invalidToken: parsed.invalidToken, moves: null };
+		}
+		var toks = parsed.tokens;
+		if (!toks.length) {
+			return { ok: false, error: 'mismatch', moves: null };
+		}
+		var orig = rec.moves || [];
+		var hadInsp = orig.length > 0 && !!orig[0].isInspection;
+
+		// Preserve leading inspection rotations when tagged with // inspection or originally present
+		var inspEnd = 0;
+		while (inspEnd < toks.length && toks[inspEnd].isRot && (toks[inspEnd].isInspHint || hadInsp)) {
+			inspEnd++;
+		}
+		var origInspEnd = 0;
+		while (origInspEnd < orig.length && orig[origInspEnd].isInspection) origInspEnd++;
+
+		var outInsp = [];
+		for (var ii = 0; ii < inspEnd; ii++) {
+			outInsp.push({ str: toks[ii].str, isRot: true, ts: 0, isInspection: true });
+		}
+
+		var bodyToks = toks.slice(inspEnd);
+		var origBody = orig.slice(origInspEnd);
+
+		// Longest common prefix & suffix match to keep exact original timestamps outside edited chunks
+		var pfx = 0;
+		while (pfx < bodyToks.length && pfx < origBody.length && bodyToks[pfx].str === origBody[pfx].str) pfx++;
+		var sfx = 0;
+		while (sfx < (bodyToks.length - pfx) && sfx < (origBody.length - pfx) &&
+			bodyToks[bodyToks.length - 1 - sfx].str === origBody[origBody.length - 1 - sfx].str) {
+			sfx++;
+		}
+
+		var outBody = [];
+		for (var a = 0; a < pfx; a++) {
+			outBody.push({ str: bodyToks[a].str, isRot: bodyToks[a].isRot, ts: origBody[a].ts, isInspection: false });
+		}
+		var midNew = bodyToks.slice(pfx, bodyToks.length - sfx);
+		var midOrig = origBody.slice(pfx, origBody.length - sfx);
+		var fbT0 = pfx > 0 ? origBody[pfx - 1].ts : 0;
+		var fbT1 = sfx > 0 ? origBody[origBody.length - sfx].ts : (rec.totalMs || fbT0);
+		var outMid = assignTimestampsToEditedRange(midNew, midOrig, fbT0, fbT1, false);
+		for (var b = 0; b < outMid.length; b++) outBody.push(outMid[b]);
+		for (var c = origBody.length - sfx; c < origBody.length; c++) {
+			var bIdx = bodyToks.length - (origBody.length - c);
+			outBody.push({ str: bodyToks[bIdx].str, isRot: bodyToks[bIdx].isRot, ts: origBody[c].ts, isInspection: false });
+		}
+
+		var candidate = outInsp.concat(outBody);
+		var valid = verifyEquivalence(rec.scramble, rec.rawTokens, candidate);
+		if (!valid) {
+			return { ok: false, error: 'mismatch', moves: candidate };
+		}
+		return { ok: true, error: null, moves: candidate };
+	}
+
+	function loadSavedEditedMoves(scrambleStr, rawSolStr, rawTokens) {
+		if (!CSTPP.getReconEdit || !rawSolStr) return null;
+		var saved = CSTPP.getReconEdit(scrambleStr, rawSolStr);
+		if (!saved || !Array.isArray(saved.moves) || !saved.moves.length) return null;
+		var out = [];
+		for (var i = 0; i < saved.moves.length; i++) {
+			var m = saved.moves[i];
+			if (!m || !m.s) continue;
+			var norm = normalizeEditedMoveToken(m.s);
+			if (!norm) return null;
+			out.push({
+				str: norm.str,
+				isRot: norm.isRot,
+				ts: Math.max(0, Math.round(m.t || 0)),
+				isInspection: !!m.i
+			});
+		}
+		if (!out.length) return null;
+		if (rawTokens && rawTokens.length && !verifyEquivalence(scrambleStr, rawTokens, out)) return null;
+		return out;
+	}
+
+	function getReconEditCacheSig(scrambleStr, rawSolStr) {
+		if (!CSTPP.getReconEdit || !rawSolStr) return '';
+		var saved = CSTPP.getReconEdit(scrambleStr, rawSolStr);
+		if (!saved || !Array.isArray(saved.moves) || !saved.moves.length) return '';
+		var s = '';
+		for (var i = 0; i < saved.moves.length; i++) s += saved.moves[i].s;
+		return '|e' + saved.moves.length + '_' + s.length;
+	}
+
+	function resolveReconMoves(scrambleStr, rawTokens, gyroLog, rawSolStr) {
+		var savedEdited = loadSavedEditedMoves(scrambleStr, rawSolStr, rawTokens);
+		if (savedEdited) {
+			return { reconMoves: savedEdited, sourceMode: 'edited' };
+		}
 		var hasNonOuter = false;
 		for (var t = 0; t < rawTokens.length; t++) {
 			if (parseOuterMoveIdx(rawTokens[t].move) < 0) { hasNonOuter = true; break; }
@@ -2662,9 +3182,10 @@
 		}
 
 		var gyroSig = (gyroLog && gyroLog.oris && gyroLog.oris.length) ? ('g' + gyroLog.oris.length + '_' + (gyroLog.initOri || 0)) : 'n';
+		var editSig = getReconEditCacheSig(scrambleStr, rawSolStr);
 		var cacheKey = null;
 		if (!explicitGyroLog) {
-			cacheKey = puz + '\x00' + (scrambleStr || '') + '\x00' + rawSolStr + '\x00' + gyroSig;
+			cacheKey = puz + '\x00' + (scrambleStr || '') + '\x00' + rawSolStr + '\x00' + gyroSig + editSig;
 			if (Object.prototype.hasOwnProperty.call(stmCache, cacheKey)) {
 				return stmCache[cacheKey];
 			}
@@ -2677,7 +3198,7 @@
 		if (puz !== '333') {
 			res = countGenericStm(rawTokens);
 		} else {
-			var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog);
+			var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog, rawSolStr);
 			var stm = countCanonicalStm(resolved.reconMoves);
 			res = stm > 0 ? stm : -1;
 		}
@@ -2702,7 +3223,7 @@
 		} else if (CSTPP.unpackGyroRecord) {
 			gyroLog = CSTPP.unpackGyroRecord(gyroLog, true);
 		}
-		var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog);
+		var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog, rawSolStr);
 		return { rawTokens: rawTokens, reconMoves: resolved.reconMoves, sourceMode: resolved.sourceMode, gyroLog: gyroLog };
 	}
 
@@ -2723,7 +3244,8 @@
 		var mKey = (method && METHOD_STEP_SPECS[method]) ? method : (CSTPP.getSolvingMethod ? CSTPP.getSolvingMethod() : 'cfop');
 		var gyroRaw = CSTPP.getSolveGyro ? CSTPP.getSolveGyro(scrambleStr, rawSolStr, true) : null;
 		var gyroSig = (gyroRaw && gyroRaw.oris && gyroRaw.oris.length) ? ('g' + gyroRaw.oris.length + '_' + (gyroRaw.initOri || 0)) : 'n';
-		var cKey = mKey + '\x00' + (scrambleStr || '') + '\x00' + rawSolStr + '\x00' + (execTimeMs || 0) + '\x00' + gyroSig;
+		var editSigM = getReconEditCacheSig(scrambleStr, rawSolStr);
+		var cKey = mKey + '\x00' + (scrambleStr || '') + '\x00' + rawSolStr + '\x00' + (execTimeMs || 0) + '\x00' + gyroSig + editSigM;
 		if (Object.prototype.hasOwnProperty.call(metricsCache, cKey)) {
 			return metricsCache[cKey];
 		}
@@ -2819,7 +3341,7 @@
 		}
 		if (gyroLog && CSTPP.unpackGyroRecord) gyroLog = CSTPP.unpackGyroRecord(gyroLog);
 
-		var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog);
+		var resolved = resolveReconMoves(scrambleStr, rawTokens, gyroLog, rawSolStr);
 		var reconMoves = resolved.reconMoves;
 		var sourceMode = resolved.sourceMode;
 
@@ -2884,7 +3406,8 @@
 			totalEtm: totalEtm,
 			tps: totalMs > 0 ? totalStm / (totalMs / 1000) : 0,
 			cubeDbText: buildCubeDbText(scrambleStr, steps, totalMs, totalStm, totalEtm),
-			cubeDbUrl: buildCubeDbUrl(scrambleStr, steps, totalMs)
+			cubeDbUrl: buildCubeDbUrl(scrambleStr, steps, totalMs),
+			ao1kUrl: buildAo1kUrl(scrambleStr, steps, totalMs, totalStm, totalMs > 0 ? totalStm / (totalMs / 1000) : 0)
 		};
 	}
 
@@ -2945,25 +3468,25 @@
 		}
 	}
 
-	// 1 distinct color per step: inspection = gray, cross = active cross color (dynamic), distinct colors for every remaining step
+	// 1 distinct soft harmonious color per step: inspection = cool slate, cross = softened cross face color
 	var STEP_TIMELINE_COLORS = {
-		inspection: '#6b7280',
-		daisy: '#facc15',
-		cross: '#ffffff', eocross: '#ffffff', eoline: '#ffffff',
-		fb: '#06b6d4', flayer: '#06b6d4', f2l1: '#06b6d4', block1: '#06b6d4',
-		sb: '#22c55e', slayer: '#22c55e', f2l2: '#22c55e', block2: '#22c55e',
-		f2l3: '#3b82f6',
-		f2l4: '#6366f1', zbls: '#6366f1',
-		oll: '#f97316', cmll: '#f97316', lledges: '#f97316',
-		pll: '#a855f7', lse: '#a855f7', zbll: '#a855f7', ll: '#a855f7', llcorners: '#a855f7',
-		solve: '#64748b'
+		inspection: '#8c96a6',
+		daisy: '#e2bf5e',
+		cross: '#cbd5e1', eocross: '#cbd5e1', eoline: '#cbd5e1',
+		fb: '#56b4c8', flayer: '#56b4c8', f2l1: '#56b4c8', block1: '#56b4c8',
+		sb: '#5ec28b', slayer: '#5ec28b', f2l2: '#5ec28b', block2: '#5ec28b',
+		f2l3: '#6898e5',
+		f2l4: '#8588e2', zbls: '#8588e2',
+		oll: '#e2965e', cmll: '#e2965e', lledges: '#e2965e',
+		pll: '#b185db', lse: '#b185db', zbll: '#b185db', ll: '#b185db', llcorners: '#b185db',
+		solve: '#7e8fa3'
 	};
 
 	function getCrossFaceColorHex(crossFaceIdx, darkTheme) {
 		var f = (typeof crossFaceIdx === 'number' && crossFaceIdx >= 0 && crossFaceIdx < 6) ? crossFaceIdx : 3;
 		// csTimer colcube string order: [D, L, B, U, R, F] -> URFDLB index f maps to (f + 3) % 6
-		var defaults = ['#f8fafc', '#ef4444', '#22c55e', '#facc15', '#f97316', '#3b82f6'];
-		var hex = defaults[f] || '#facc15';
+		var defaults = ['#dde4ee', '#d97171', '#5ec28b', '#e2c15d', '#e2945a', '#6898e5'];
+		var hex = defaults[f] || '#e2c15d';
 		try {
 			var colcube = (typeof kernel !== 'undefined' && kernel.getProp) ? String(kernel.getProp('colcube', '') || '') : '';
 			var cols = colcube.match(/#[0-9a-fA-F]{3,6}/g);
@@ -2973,16 +3496,16 @@
 				if (rgb) {
 					var lum = rgbLum(rgb);
 					if (lum > 225) {
-						hex = darkTheme ? '#f8fafc' : '#94a3b8';
-					} else if (rgb[0] > 220 && rgb[1] > 210 && rgb[2] < 80 && !darkTheme) {
-						hex = '#eab308';
+						hex = darkTheme ? '#dde4ee' : '#94a3b8';
 					} else {
-						hex = rgbToHex(rgb);
+						// Soften saturated sticker RGB gently so it harmonizes with the soft timeline palette
+						var anchor = darkTheme ? [210, 220, 235] : [115, 130, 150];
+						hex = rgbToHex(mixRgb(rgb, anchor, 0.22));
 					}
 				}
 			}
 		} catch (e) {}
-		if (hex === '#f8fafc' && !darkTheme) hex = '#94a3b8';
+		if (hex === '#dde4ee' && !darkTheme) hex = '#94a3b8';
 		return hex;
 	}
 
@@ -3037,31 +3560,44 @@
 		};
 	}
 
-	function drawTimelineToCtx(ctx, w, h, rec, playMs, darkTheme) {
-		ctx.clearRect(0, 0, w, h);
+	function drawTimelineToCtx(ctx, w, h, rec, playMs, darkTheme, skipClear) {
+		if (!skipClear) ctx.clearRect(0, 0, w, h);
 		var inspMs = getTimelineInspMs(rec);
 		var solveMs = Math.max(1, rec.totalMs || 1);
 		var spanMs = inspMs + solveMs;
-		var barTop = 4;
-		var barH = Math.max(16, h - 18);
-		var bodyH = Math.max(4, barH - 3);
+		var barTop = 3;
+		var barH = Math.max(16, h - 17);
+		var accentH = 2;
 
-		// Background track
-		ctx.fillStyle = darkTheme ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
-		ctx.fillRect(0, barTop, w, barH);
-
-		// 1a) Pre-solve Inspection band (gray) when inspection is present
-		if (inspMs > 0) {
-			var ix1 = Math.max(2, Math.min(w, (inspMs / spanMs) * w));
-			ctx.fillStyle = getTimelineStepColor('inspection', rec, darkTheme);
-			ctx.globalAlpha = 0.28;
-			ctx.fillRect(0, barTop, ix1, barH);
-			ctx.globalAlpha = 0.85;
-			ctx.fillRect(0, barTop + barH - 3, ix1, 3);
-			ctx.globalAlpha = 1;
+		function rgbaStr(rgb, alpha) {
+			return 'rgba(' + Math.round(rgb[0]) + ',' + Math.round(rgb[1]) + ',' + Math.round(rgb[2]) + ',' + alpha + ')';
 		}
 
-		// 1b) Step color bands (1 unique color per step, cross = actual cross color),
+		function makeVertFill(y0, y1, topCol, botCol) {
+			if (typeof ctx.createLinearGradient === 'function') {
+				var g = ctx.createLinearGradient(0, y0, 0, y1);
+				g.addColorStop(0, topCol);
+				g.addColorStop(1, botCol);
+				return g;
+			}
+			return botCol;
+		}
+
+		// Soft rectangular background track (no rounded corners)
+		ctx.fillStyle = darkTheme ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.045)';
+		ctx.fillRect(0, barTop, w, barH);
+
+		// 1a) Pre-solve Inspection band (soft muted slate gradient)
+		if (inspMs > 0) {
+			var ix1 = Math.max(2, Math.min(w, (inspMs / spanMs) * w));
+			var inspRgb = parseCssColorRgb(getTimelineStepColor('inspection', rec, darkTheme), [140, 150, 166]);
+			ctx.fillStyle = makeVertFill(barTop, barTop + barH, rgbaStr(inspRgb, darkTheme ? 0.16 : 0.14), rgbaStr(inspRgb, darkTheme ? 0.28 : 0.24));
+			ctx.fillRect(0, barTop, ix1, barH);
+			ctx.fillStyle = rgbaStr(inspRgb, 0.58);
+			ctx.fillRect(0, barTop + barH - accentH, ix1, accentH);
+		}
+
+		// 1b) Step color bands (crisp rectangular segments, soft harmonious gradients):
 		//     split into 2 sub-segments per step: Recognition [startMs..firstMoveMs] + Execution [firstMoveMs..endMs]
 		var drewAnyStep = inspMs > 0;
 		for (var i = 0; i < rec.steps.length; i++) {
@@ -3076,50 +3612,54 @@
 			var xm = Math.max(x0, Math.min(w, ((inspMs + stSplit) / spanMs) * w));
 			var x1 = Math.max(xm, Math.min(w, ((inspMs + stEnd) / spanMs) * w));
 			if (x1 - x0 < 0.75) continue;
+
 			var col = getTimelineStepColor(st.id, rec, darkTheme);
-			var colRgb = parseCssColorRgb(col, [100, 116, 139]);
-			var recogCol = rgbToHex(mixRgb(colRgb, [0, 0, 0], darkTheme ? 0.36 : 0.26));
+			var colRgb = parseCssColorRgb(col, [126, 143, 163]);
+			var recogRgb = mixRgb(colRgb, darkTheme ? [20, 26, 38] : [90, 102, 120], darkTheme ? 0.34 : 0.22);
 			var recogW = xm - x0;
 			var execW = x1 - xm;
 
-			// Sub-split 1: Recognition (slightly darker shade of the step's own color — clean solid fill)
+			// Sub-split 1: Recognition (calm translucent darker shade of the step's color)
 			if (recogW >= 0.5) {
-				ctx.fillStyle = recogCol;
-				ctx.globalAlpha = darkTheme ? 0.30 : 0.28;
-				ctx.fillRect(x0, barTop, recogW, bodyH);
-				ctx.globalAlpha = 0.72;
-				ctx.fillRect(x0, barTop + barH - 3, recogW, 3);
-				ctx.globalAlpha = 1;
+				ctx.fillStyle = makeVertFill(barTop, barTop + barH, rgbaStr(recogRgb, darkTheme ? 0.16 : 0.15), rgbaStr(recogRgb, darkTheme ? 0.30 : 0.27));
+				ctx.fillRect(x0, barTop, recogW, barH);
+				ctx.fillStyle = rgbaStr(recogRgb, darkTheme ? 0.52 : 0.48);
+				ctx.fillRect(x0, barTop + barH - accentH, recogW, accentH);
 			}
 
-			// Sub-split 2: Execution (rich vibrant fill + bright full-opacity bottom strip)
+			// Sub-split 2: Execution (soft warm vertical gradient + clean subtle bottom accent)
 			if (execW >= 0.5) {
-				ctx.fillStyle = col;
-				ctx.globalAlpha = darkTheme ? 0.38 : 0.34;
-				ctx.fillRect(xm, barTop, execW, bodyH);
-				ctx.globalAlpha = 0.96;
-				ctx.fillRect(xm, barTop + barH - 3, execW, 3);
-				ctx.globalAlpha = 1;
+				ctx.fillStyle = makeVertFill(barTop, barTop + barH, rgbaStr(colRgb, darkTheme ? 0.24 : 0.22), rgbaStr(colRgb, darkTheme ? 0.44 : 0.38));
+				ctx.fillRect(xm, barTop, execW, barH);
+				ctx.fillStyle = rgbaStr(colRgb, darkTheme ? 0.80 : 0.78);
+				ctx.fillRect(xm, barTop + barH - accentH, execW, accentH);
 			}
 
-			// Crisp hairline separating Recognition -> Execution inside this step
-			if (recogW >= 1 && execW >= 1) {
-				ctx.fillStyle = darkTheme ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)';
-				ctx.fillRect(Math.round(xm) - 0.5, barTop, 1, barH);
+			// Whisper-thin divider between Recognition -> Execution
+			if (recogW >= 1.2 && execW >= 1.2) {
+				ctx.fillStyle = darkTheme ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.11)';
+				ctx.fillRect(Math.round(xm) - 0.5, barTop + 2, 1, barH - accentH - 2);
 			}
 
-			// Crisp separator between adjacent steps
+			// Soft subtle separator between adjacent steps
 			if (drewAnyStep && x0 >= 1) {
-				ctx.fillStyle = darkTheme ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.75)';
+				ctx.fillStyle = darkTheme ? 'rgba(15,23,42,0.34)' : 'rgba(255,255,255,0.62)';
 				ctx.fillRect(Math.round(x0) - 0.5, barTop, 1, barH);
 			}
 			drewAnyStep = true;
 		}
 
-		// 2) Rolling local TPS curve (450ms sliding window, O(samples + moves) & cached per sample count)
+		// Subtle 1px outer frame around the track
+		if (typeof ctx.strokeRect === 'function') {
+			ctx.strokeStyle = darkTheme ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.10)';
+			ctx.lineWidth = 1;
+			ctx.strokeRect(0.5, barTop + 0.5, Math.max(0, w - 1), Math.max(0, barH - 1));
+		}
+
+		// 2) Smoothed rolling local TPS curve (450ms sliding window + quadratic Bézier smoothing + soft area glow)
 		var solveX0 = (inspMs / spanMs) * w;
 		var solveW = Math.max(1, w - solveX0);
-		var samples = Math.min(90, Math.max(24, Math.floor(solveW / 4)));
+		var samples = Math.min(72, Math.max(20, Math.floor(solveW / 5)));
 		var curve = rec._tlCurveCache && rec._tlCurveCache.samples === samples && rec._tlCurveCache.solveMs === solveMs
 			? rec._tlCurveCache : null;
 		if (!curve) {
@@ -3131,7 +3671,7 @@
 			if (moveTimes.length >= 2) {
 				moveTimes.sort(function (a, b) { return a - b; });
 				var halfWin = 225;
-				var vals = new Array(samples);
+				var rawVals = new Array(samples);
 				var maxTps = 4;
 				var leftPtr = 0, rightPtr = 0, mLen = moveTimes.length;
 				for (var s = 0; s < samples; s++) {
@@ -3140,8 +3680,15 @@
 					while (leftPtr < mLen && moveTimes[leftPtr] < loT) leftPtr++;
 					while (rightPtr < mLen && moveTimes[rightPtr] <= hiT) rightPtr++;
 					var localTps = (rightPtr - leftPtr) / (halfWin * 2 / 1000);
-					vals[s] = localTps;
+					rawVals[s] = localTps;
 					if (localTps > maxTps) maxTps = localTps;
+				}
+				// Soft 3-point Gaussian-like smoothing (0.25, 0.5, 0.25) so the TPS line flows gently
+				var vals = new Array(samples);
+				for (var sm = 0; sm < samples; sm++) {
+					var prevV = rawVals[sm > 0 ? sm - 1 : sm];
+					var nextV = rawVals[sm < samples - 1 ? sm + 1 : sm];
+					vals[sm] = prevV * 0.25 + rawVals[sm] * 0.5 + nextV * 0.25;
 				}
 				curve = { samples: samples, solveMs: solveMs, vals: vals, maxTps: maxTps };
 			} else {
@@ -3150,28 +3697,71 @@
 			rec._tlCurveCache = curve;
 		}
 		if (curve.vals) {
-			ctx.beginPath();
+			var pts = new Array(samples);
+			var curveBottom = barTop + barH - accentH - 1;
+			var curveSpanH = Math.max(4, barH - accentH - 6);
 			for (var p = 0; p < samples; p++) {
-				var px = solveX0 + (p / (samples - 1)) * solveW;
-				var py = barTop + barH - 4 - (curve.vals[p] / curve.maxTps) * (barH - 8);
-				if (p === 0) ctx.moveTo(px, py);
-				else ctx.lineTo(px, py);
+				pts[p] = [
+					solveX0 + (p / (samples - 1)) * solveW,
+					curveBottom - (curve.vals[p] / curve.maxTps) * curveSpanH
+				];
 			}
-			ctx.strokeStyle = darkTheme ? 'rgba(255,255,255,0.72)' : 'rgba(15,23,42,0.7)';
-			ctx.lineWidth = 1.5;
+
+			// Soft translucent area under the curve
+			if (typeof ctx.save === 'function') ctx.save();
+			var hasQuad = (typeof ctx.quadraticCurveTo === 'function');
+			ctx.beginPath();
+			ctx.moveTo(pts[0][0], curveBottom);
+			ctx.lineTo(pts[0][0], pts[0][1]);
+			for (var pa = 1; pa < samples - 1; pa++) {
+				if (hasQuad) {
+					var mxA = (pts[pa][0] + pts[pa + 1][0]) * 0.5;
+					var myA = (pts[pa][1] + pts[pa + 1][1]) * 0.5;
+					ctx.quadraticCurveTo(pts[pa][0], pts[pa][1], mxA, myA);
+				} else {
+					ctx.lineTo(pts[pa][0], pts[pa][1]);
+				}
+			}
+			ctx.lineTo(pts[samples - 1][0], pts[samples - 1][1]);
+			ctx.lineTo(pts[samples - 1][0], curveBottom);
+			if (typeof ctx.closePath === 'function') ctx.closePath();
+			ctx.fillStyle = makeVertFill(barTop, curveBottom, darkTheme ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.09)', darkTheme ? 'rgba(255,255,255,0.01)' : 'rgba(15,23,42,0.01)');
+			if (typeof ctx.fill === 'function') ctx.fill();
+
+			// Smooth quadratic Bézier stroke
+			ctx.beginPath();
+			ctx.moveTo(pts[0][0], pts[0][1]);
+			for (var pb = 1; pb < samples - 1; pb++) {
+				if (hasQuad) {
+					var mxB = (pts[pb][0] + pts[pb + 1][0]) * 0.5;
+					var myB = (pts[pb][1] + pts[pb + 1][1]) * 0.5;
+					ctx.quadraticCurveTo(pts[pb][0], pts[pb][1], mxB, myB);
+				} else {
+					ctx.lineTo(pts[pb][0], pts[pb][1]);
+				}
+			}
+			ctx.lineTo(pts[samples - 1][0], pts[samples - 1][1]);
+			ctx.strokeStyle = darkTheme ? 'rgba(241,245,249,0.68)' : 'rgba(30,41,59,0.56)';
+			ctx.lineWidth = 1.35;
+			ctx.lineJoin = 'round';
 			ctx.stroke();
+			if (typeof ctx.restore === 'function') ctx.restore();
 		}
 
-		// 3) Compact step labels underneath
-		ctx.font = '10px system-ui, -apple-system, sans-serif';
+		// 3) Clean step labels underneath with tiny crisp square swatch
+		ctx.font = '600 9.5px system-ui, -apple-system, sans-serif';
 		ctx.textBaseline = 'top';
-		ctx.fillStyle = darkTheme ? 'rgba(226,232,240,0.75)' : 'rgba(30,41,59,0.75)';
+		var lblColor = darkTheme ? 'rgba(203,213,225,0.72)' : 'rgba(51,65,85,0.74)';
 		var lastLabelRight = -10;
+		var lblY = barTop + barH + 3;
 		if (inspMs > 0) {
 			var iw = (inspMs / spanMs) * w;
-			if (iw >= 26) {
-				ctx.fillText('INSP', 2, barTop + barH + 2);
-				lastLabelRight = 2 + ctx.measureText('INSP').width + 4;
+			if (iw >= 28) {
+				ctx.fillStyle = getTimelineStepColor('inspection', rec, darkTheme);
+				ctx.fillRect(1, lblY + 2, 4, 4);
+				ctx.fillStyle = lblColor;
+				ctx.fillText('INSP', 7, lblY);
+				lastLabelRight = 7 + ctx.measureText('INSP').width + 5;
 			}
 		}
 		var SHORT_STEP_LABELS = {
@@ -3183,17 +3773,28 @@
 			if (!lst || lst.isInspection || lst.isSkip) continue;
 			var lx0 = ((inspMs + lst.startMs) / spanMs) * w;
 			var lx1 = ((inspMs + lst.endMs) / spanMs) * w;
-			if (lx1 - lx0 < 24 || lx0 < lastLabelRight + 5) continue;
+			if (lx1 - lx0 < 24 || lx0 < lastLabelRight + 4) continue;
 			var shortLbl = SHORT_STEP_LABELS[lst.id] || lst.id.toUpperCase();
-			ctx.fillText(shortLbl, lx0 + 2, barTop + barH + 2);
-			lastLabelRight = lx0 + ctx.measureText(shortLbl).width + 4;
+			var stCol = getTimelineStepColor(lst.id, rec, darkTheme);
+			var drawSwatch = (lx1 - lx0 >= 30);
+			var tx = lx0 + (drawSwatch ? 7 : 2);
+			if (drawSwatch) {
+				ctx.fillStyle = stCol;
+				ctx.fillRect(lx0 + 1, lblY + 2, 4, 4);
+			}
+			ctx.fillStyle = lblColor;
+			ctx.fillText(shortLbl, tx, lblY);
+			lastLabelRight = tx + ctx.measureText(shortLbl).width + 4;
 		}
 
-		// 5) Playhead cursor
+		// 5) Refined crisp rectangular playhead cursor (soft halo + clean 1.5px line + tiny square tick)
 		if (typeof playMs === 'number' && playMs >= 0) {
-			var cx = Math.max(1, Math.min(w - 1, (playMs / spanMs) * w));
-			ctx.fillStyle = darkTheme ? '#ffffff' : '#0f172a';
-			ctx.fillRect(cx - 1, barTop - 2, 2, barH + 4);
+			var cx = Math.max(1.5, Math.min(w - 1.5, (playMs / spanMs) * w));
+			ctx.fillStyle = darkTheme ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.16)';
+			ctx.fillRect(cx - 2, barTop - 1, 4, barH + 2);
+			ctx.fillStyle = darkTheme ? '#f8fafc' : '#0f172a';
+			ctx.fillRect(cx - 0.75, barTop - 2, 1.5, barH + 4);
+			ctx.fillRect(cx - 2.5, barTop - 3, 5, 2);
 		}
 	}
 
@@ -3207,7 +3808,18 @@
 		return CSTPP.getCsTimerThemeColors();
 	}
 
-	function formatAdvisorText(adv, rec, isRu) {
+	var FACE_NAMES_ES = { White: 'Blanco', Yellow: 'Amarillo', Green: 'Verde', Blue: 'Azul', Red: 'Rojo', Orange: 'Naranja' };
+	var FACE_NAMES_JA = { White: '白', Yellow: '黄', Green: '緑', Blue: '青', Red: '赤', Orange: '橙' };
+
+	function localizeFaceName(adv, locHint) {
+		var loc = getLocale(locHint);
+		if (loc === 'ru' && adv.faceNameRu) return adv.faceNameRu;
+		if (loc === 'es' && adv.faceNameEn && FACE_NAMES_ES[adv.faceNameEn]) return FACE_NAMES_ES[adv.faceNameEn];
+		if (loc === 'ja' && adv.faceNameEn && FACE_NAMES_JA[adv.faceNameEn]) return FACE_NAMES_JA[adv.faceNameEn];
+		return adv.faceNameEn || '';
+	}
+
+	function formatAdvisorText(adv, rec, locHint) {
 		if (!adv) return '';
 		var targetId = adv.kind === 'fb' ? 'fb'
 			: (adv.kind === 'eoline' ? 'eoline'
@@ -3220,25 +3832,146 @@
 		}
 		var cmpTxt = '';
 		if (userStep && adv.kind !== 'xcross') {
-			if (userStep.stm <= adv.len) cmpTxt = isRu ? ' ✓ оптимум!' : ' ✓ optimal!';
-			else cmpTxt = isRu ? (' (у тебя ' + userStep.stm + ')') : (' (yours ' + userStep.stm + ')');
+			if (userStep.stm <= adv.len) cmpTxt = L(' ✓ optimal!', ' ✓ оптимум!', ' ✓ ¡óptimo!', ' ✓ 最適！', locHint);
+			else cmpTxt = L(' (yours ' + userStep.stm + ')', ' (у тебя ' + userStep.stm + ')', ' (tuyo ' + userStep.stm + ')', ' (自分 ' + userStep.stm + ')', locHint);
 		}
+		var faceTxt = localizeFaceName(adv, locHint);
 		var title = '';
 		if (adv.kind === 'xcross') {
-			title = (isRu ? 'Опт. X-Cross [' + adv.faceNameRu : 'Optimal X-Cross [' + adv.faceNameEn) + ']';
+			title = L('Optimal X-Cross [' + faceTxt, 'Опт. X-Cross [' + faceTxt, 'X-Cross óptimo [' + faceTxt, '最適 X-Cross [' + faceTxt, locHint) + ']';
 		} else if (adv.kind === 'fb') {
-			title = (isRu ? 'Опт. FB [' : 'Optimal FB [') + adv.faceNameEn + ']';
+			title = L('Optimal FB [', 'Опт. FB [', 'FB óptimo [', '最適 FB [', locHint) + adv.faceNameEn + ']';
 		} else if (adv.kind === 'eoline') {
-			title = (isRu ? 'Опт. EOLine [' : 'Optimal EOLine [') + adv.faceNameEn + ']';
+			title = L('Optimal EOLine [', 'Опт. EOLine [', 'EOLine óptimo [', '最適 EOLine [', locHint) + adv.faceNameEn + ']';
 		} else if (adv.kind === 'eocross') {
-			title = (isRu ? 'Опт. EOCross [' : 'Optimal EOCross [') + adv.faceNameEn + ']';
+			title = L('Optimal EOCross [', 'Опт. EOCross [', 'EOCross óptimo [', '最適 EOCross [', locHint) + adv.faceNameEn + ']';
 		} else {
-			title = (isRu ? 'Опт. крест [' + adv.faceNameRu : 'Optimal Cross [' + adv.faceNameEn) + ']';
+			title = L('Optimal Cross [' + faceTxt, 'Опт. крест [' + faceTxt, 'Cruz óptima [' + faceTxt, '最適クロス [' + faceTxt, locHint) + ']';
 		}
 		return title + ': ' + adv.len + ' STM' + cmpTxt + ' — ' + adv.movesStr;
 	}
 
-	function formatReconShareText(rec, isRu, timeText) {
+	/**
+	 * Mini-Coach Solve Insights: derives 1–3 concise, actionable tips from the reconstruction.
+	 */
+	function computeSolveInsights(rec, locHint) {
+		if (!rec || !rec.steps || !rec.steps.length) return [];
+		var items = [];
+		var steps = rec.steps;
+
+		// 1) Cross / opening step efficiency vs optimal
+		var adv = rec.optAdvisor || rec.optCross;
+		if (adv && adv.kind !== 'xcross' && adv.len > 0) {
+			var openId = adv.kind === 'fb' ? 'fb' : (adv.kind === 'eoline' ? 'eoline' : (adv.kind === 'eocross' ? 'eocross' : 'cross'));
+			for (var i = 0; i < steps.length; i++) {
+				var st = steps[i];
+				if (st && st.id === openId && !st.isInspection && !st.isSkip && st.stm > 0) {
+					var diff = st.stm - adv.len;
+					if (diff >= 2) {
+						items.push({
+							kind: 'warn',
+							text: L(
+								st.label + ' took ' + st.stm + ' STM (optimal ' + adv.len + ', +' + diff + ' extra)',
+								st.label + ': ' + st.stm + ' STM (оптимум ' + adv.len + ', +' + diff + ' лишн.)',
+								st.label + ' tomó ' + st.stm + ' STM (óptimo ' + adv.len + ', +' + diff + ' extra)',
+								st.label + ' は ' + st.stm + ' STM（最適 ' + adv.len + '、+' + diff + ' 手多い）',
+								locHint
+							)
+						});
+					} else if (diff <= 0) {
+						items.push({
+							kind: 'good',
+							text: L(
+								'Optimal ' + st.label + ' (' + st.stm + ' STM) ✓',
+								'Оптимальный ' + st.label + ' (' + st.stm + ' STM) ✓',
+								st.label + ' óptimo (' + st.stm + ' STM) ✓',
+								'最適 ' + st.label + ' (' + st.stm + ' STM) ✓',
+								locHint
+							)
+						});
+					}
+					break;
+				}
+			}
+		}
+
+		// 2) Biggest recognition bottleneck across non-inspection steps
+		var worstRecogStep = null;
+		var worstRecogMs = 0;
+		for (var r = 0; r < steps.length; r++) {
+			var sr = steps[r];
+			if (!sr || sr.isInspection || sr.isSkip) continue;
+			var dur = Math.max(0, (sr.endMs || 0) - (sr.startMs || 0));
+			var rMs = (typeof sr.inspMs === 'number')
+				? Math.max(0, Math.min(dur, sr.inspMs))
+				: Math.max(0, Math.min(dur, (typeof sr.firstMoveMs === 'number' ? sr.firstMoveMs : (sr.startMs || 0)) - (sr.startMs || 0)));
+			if (rMs > worstRecogMs) {
+				worstRecogMs = rMs;
+				worstRecogStep = sr;
+			}
+		}
+		if (worstRecogStep && worstRecogMs >= 450 && (rec.totalMs <= 0 || worstRecogMs >= 650 || (worstRecogMs / rec.totalMs) >= 0.14)) {
+			items.push({
+				kind: 'warn',
+				text: L(
+					'Longest recog on ' + worstRecogStep.label + ' (' + fmtSec(worstRecogMs) + 's)',
+					'Долгий реког на ' + worstRecogStep.label + ' (' + fmtSec(worstRecogMs) + 's)',
+					'Reconocimiento más largo en ' + worstRecogStep.label + ' (' + fmtSec(worstRecogMs) + 's)',
+					worstRecogStep.label + ' の判断時間が最長 (' + fmtSec(worstRecogMs) + 's)',
+					locHint
+				)
+			});
+		}
+
+		// 3) Mid-solve cube rotations count
+		var rots = countNonInspRotations(rec.moves || []);
+		if (rots >= 4) {
+			items.push({
+				kind: 'warn',
+				text: L(
+					rots + ' mid-solve rotations — try back-slot inserts to reduce regrips',
+					rots + ' перехватов за сборку — попробуй больше вставок в задние слоты',
+					rots + ' rotaciones en la resolución — prueba insertar en ranuras traseras',
+					'ソルブ中の持ち替えが ' + rots + ' 回 — 背面スロット挿入で持ち替えを減らせます',
+					locHint
+				)
+			});
+		}
+
+		// 4) Extra moves / cancels / AUF waste
+		var em = rec.extraMoves;
+		var waste = em ? ((em.cancels || 0) + (em.extraAuf || 0)) : 0;
+		if (waste >= 2 && items.length < 3) {
+			items.push({
+				kind: 'warn',
+				text: L(
+					'+' + waste + ' extra moves (cancels/AUF) — cleaner transitions save time',
+					'+' + waste + ' лишних ходов (отмены/AUF) — более чистые стыки ускорят сборку',
+					'+' + waste + ' giros extra (cancelaciones/AUF) — transiciones más limpias ahorran tiempo',
+					'余分な手が +' + waste + ' 手（キャンセル/AUF）— 繋ぎを滑らかにすると時短できます',
+					locHint
+				)
+			});
+		}
+
+		// 5) Positive fluency highlight if room remains
+		if (items.length < 3 && rec.totalMs > 0 && rec.totalFluency >= 82) {
+			items.push({
+				kind: 'good',
+				text: L(
+					'Smooth lookahead: ' + Math.round(rec.totalFluency) + '% fluency ✓',
+					'Плавный lookahead: ' + Math.round(rec.totalFluency) + '% fluency ✓',
+					'Lookahead fluido: ' + Math.round(rec.totalFluency) + '% de fluidez ✓',
+					'滑らかな先読み: Fluency ' + Math.round(rec.totalFluency) + '% ✓',
+					locHint
+				)
+			});
+		}
+
+		return items.slice(0, 3);
+	}
+
+	function formatReconShareText(rec, locHint, timeText) {
 		if (!rec) return '';
 		var lines = [];
 		var reTot = computeTimelineRecogExecTotals(rec);
@@ -3250,11 +3983,11 @@
 			' · ' + rec.totalStm + ' STM / ' + rec.totalEtm + ' ETM' +
 			' · ' + rec.tps.toFixed(2) + ' TPS' +
 			' · Fluency ' + fluStr +
-			' · ' + (isRu ? 'Реког ' : 'Recog ') + fmtSec(reTot.recogMs) + 's / ' +
-			(isRu ? 'Экзек ' : 'Exec ') + fmtSec(reTot.execMs) + 's)'
+			' · ' + L('Recog ', 'Реког ', 'Recog ', '判断 ', locHint) + fmtSec(reTot.recogMs) + 's / ' +
+			L('Exec ', 'Экзек ', 'Ejec ', '実行 ', locHint) + fmtSec(reTot.execMs) + 's)'
 		);
 		if (rec.scramble) {
-			lines.push((isRu ? 'Скрамбл: ' : 'Scramble: ') + rec.scramble);
+			lines.push(L('Scramble: ', 'Скрамбл: ', 'Mezcla: ', 'スクランブル: ', locHint) + rec.scramble);
 		}
 		lines.push('');
 		lines.push('```');
@@ -3276,27 +4009,30 @@
 		lines.push('```');
 		var adv = rec.activeAdvisor || rec.optAdvisor || rec.optCross;
 		if (adv) {
-			lines.push(formatAdvisorText(adv, rec, isRu));
+			lines.push(formatAdvisorText(adv, rec, locHint));
 		}
 		if (rec.extraMoves) {
-			lines.push(formatExtraMovesText(rec.extraMoves, isRu));
+			lines.push(formatExtraMovesText(rec.extraMoves, locHint));
 		}
 		if (rec.cubeDbUrl) {
 			lines.push('CubeDB: ' + rec.cubeDbUrl);
 		}
+		if (rec.ao1kUrl) {
+			lines.push('Ao1K: ' + rec.ao1kUrl);
+		}
 		return lines.join('\n');
 	}
 
-	function formatExtraMovesText(em, isRu) {
+	function formatExtraMovesText(em, locHint) {
 		if (!em) return '';
 		var parts = [];
-		if (em.cancels > 0) parts.push((isRu ? 'отмены: ' : 'cancels: ') + em.cancels);
-		if (em.extraAuf > 0) parts.push((isRu ? 'лишн. AUF: ' : 'extra AUF: ') + em.extraAuf);
+		if (em.cancels > 0) parts.push(L('cancels: ', 'отмены: ', 'cancelaciones: ', 'キャンセル: ', locHint) + em.cancels);
+		if (em.extraAuf > 0) parts.push(L('extra AUF: ', 'лишн. AUF: ', 'AUF extra: ', '余分AUF: ', locHint) + em.extraAuf);
 		var dispExtra = (em.cancels || 0) + (em.extraAuf || 0);
 		if (dispExtra === 0 && parts.length === 0) {
-			return isRu ? 'Лишние ходы: 0 — чистое исполнение ✓' : 'Extra moves: 0 — clean execution ✓';
+			return L('Extra moves: 0 — clean execution ✓', 'Лишние ходы: 0 — чистое исполнение ✓', 'Giros extra: 0 — ejecución limpia ✓', '余分な手: 0 — クリーンな実行 ✓', locHint);
 		}
-		return (isRu ? 'Лишние ходы: +' : 'Extra moves: +') + dispExtra +
+		return L('Extra moves: +', 'Лишние ходы: +', 'Giros extra: +', '余分な手: +', locHint) + dispExtra +
 			(parts.length ? (' (' + parts.join(' · ') + ')') : '');
 	}
 
@@ -3387,7 +4123,7 @@
 		var cmtFont = '500 13px Consolas, "Courier New", monospace';
 
 		ctx.font = scrFont;
-		var scrTokens = ((isRu ? 'Скрамбл: ' : 'Scramble: ') + (rec.scramble || '')).trim().split(/\s+/);
+		var scrTokens = (L('Scramble: ', 'Скрамбл: ', 'Mezcla: ', 'スクランブル: ', isRu) + (rec.scramble || '')).trim().split(/\s+/);
 		var scrLines = wrapTokensLines(ctx, scrTokens, rightW - 28);
 		var advLines = advText ? wrapTokensLines(ctx, advText.split(/\s+/), rightW - 28) : [];
 		var topInfoH = 22 + scrLines.length * 19 + (advLines.length ? (8 + advLines.length * 18) : 0);
@@ -3515,7 +4251,7 @@
 		ctx.font = '600 12px system-ui, -apple-system, sans-serif';
 		var etmDiff = rec.extraMoves ? (rec.extraMoves.cleanExtra != null ? rec.extraMoves.cleanExtra : ((rec.extraMoves.cancels || 0) + (rec.extraMoves.extraAuf || 0))) : 0;
 		ctx.fillText(
-			rec.totalEtm + ' ETM (' + (etmDiff > 0 ? ('+' + etmDiff) : '0') + (isRu ? ' лишн.)  ·  Fluency' : ' extra)  ·  Fluency'),
+			rec.totalEtm + ' ETM (' + (etmDiff > 0 ? ('+' + etmDiff) : '0') + L(' extra)  ·  Fluency', ' лишн.)  ·  Fluency', ' extra)  ·  Fluidez', ' 余分)  ·  Fluency', isRu),
 			W - padOuter - 16, padOuter + 43
 		);
 		ctx.textAlign = 'left';
@@ -3530,7 +4266,7 @@
 		ctx.fillStyle = theme.buttonText;
 		ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
 		ctx.textBaseline = 'middle';
-		ctx.fillText(isRu ? '3D Куб' : '3D Cube', leftX + 12, colTopY + 14);
+		ctx.fillText(L('3D Cube', '3D Куб', 'Cubo 3D', '3D キューブ', isRu), leftX + 12, colTopY + 14);
 		ctx.fillStyle = theme.reconBg;
 		ctx.fillRect(leftX + 10, colTopY + 34, leftW - 20, cubeWinH - 44);
 		drawCroppedCube(ctx, glCanvas, leftX + 10, colTopY + 34, leftW - 20, cubeWinH - 44);
@@ -3545,14 +4281,18 @@
 		ctx.textBaseline = 'middle';
 		var reTotCard = computeTimelineRecogExecTotals(rec);
 		ctx.fillText(
-			isRu
-				? ('Таймлайн · Реког ' + fmtSec(reTotCard.recogMs) + 's · Экзек ' + fmtSec(reTotCard.execMs) + 's')
-				: ('Timeline · Recog ' + fmtSec(reTotCard.recogMs) + 's · Exec ' + fmtSec(reTotCard.execMs) + 's'),
+			L(
+				'Timeline · Recog ' + fmtSec(reTotCard.recogMs) + 's · Exec ' + fmtSec(reTotCard.execMs) + 's',
+				'Таймлайн · Реког ' + fmtSec(reTotCard.recogMs) + 's · Экзек ' + fmtSec(reTotCard.execMs) + 's',
+				'Línea · Recog ' + fmtSec(reTotCard.recogMs) + 's · Ejec ' + fmtSec(reTotCard.execMs) + 's',
+				'タイムライン · 判断 ' + fmtSec(reTotCard.recogMs) + 's · 実行 ' + fmtSec(reTotCard.execMs) + 's',
+				isRu
+			),
 			leftX + 12, tlY + 14
 		);
 		ctx.save();
 		ctx.translate(leftX + 12, tlY + 36);
-		drawTimelineToCtx(ctx, leftW - 24, 68, rec, -1, theme.isDark);
+		drawTimelineToCtx(ctx, leftW - 24, 68, rec, -1, theme.isDark, true);
 		ctx.restore();
 
 		// 3) Compact Stage Splits + Extra Moves Window
@@ -3563,7 +4303,7 @@
 		ctx.fillStyle = theme.buttonText;
 		ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
 		ctx.textBaseline = 'middle';
-		ctx.fillText(isRu ? 'Разбивка и анализ' : 'Splits & Analysis', leftX + 12, spY + 14);
+		ctx.fillText(L('Splits & Analysis', 'Разбивка и анализ', 'Parciales y análisis', 'ステージ分析', isRu), leftX + 12, spY + 14);
 
 		var sy = spY + 36;
 		ctx.textBaseline = 'top';
@@ -3629,7 +4369,7 @@
 		ctx.font = 'bold 13px system-ui, -apple-system, sans-serif';
 		ctx.textBaseline = 'middle';
 		ctx.fillText(
-			(isRu ? 'Реконструкция (' : 'Reconstruction (') + formatMethodBadge(rec) + ')',
+			L('Reconstruction (', 'Реконструкция (', 'Reconstrucción (', 'リコンストラクション (', isRu) + formatMethodBadge(rec) + ')',
 			rightX + 14, reconWinY + 15
 		);
 		ctx.textAlign = 'right';
@@ -3777,7 +4517,7 @@
 		ctx.save();
 		ctx.translate(pad + 10, bodyY + bodyH - 56);
 		var gifInspOff = getTimelineInspMs(rec);
-		drawTimelineToCtx(ctx, leftW - 20, 48, rec, gifInspOff + (isFinalFrame ? rec.totalMs : curMs), theme.isDark);
+		drawTimelineToCtx(ctx, leftW - 20, 48, rec, gifInspOff + (isFinalFrame ? rec.totalMs : curMs), theme.isDark, true);
 		ctx.restore();
 
 		// Right panel: Scramble + Optimal Advisor + Highlighted Reconstruction Moves + Stage Footer
@@ -3908,8 +4648,8 @@
 		ctx.font = 'bold 12px system-ui, -apple-system, sans-serif';
 		ctx.fillStyle = theme.link;
 		var stageTxt = isFinalFrame
-			? ((rec.skipTags && rec.skipTags.length) ? rec.skipTags.join(' · ') : (isRu ? 'Собрано ✓' : 'Solved ✓'))
-			: (activeStageLabel || (isRu ? 'Старт' : 'Start'));
+			? ((rec.skipTags && rec.skipTags.length) ? rec.skipTags.join(' · ') : L('Solved ✓', 'Собрано ✓', 'Resuelto ✓', '完成 ✓', isRu))
+			: (activeStageLabel || L('Start', 'Старт', 'Inicio', '開始', isRu));
 		ctx.fillText(stageTxt, rx + 10, footY + 13);
 		ctx.textAlign = 'right';
 		ctx.fillStyle = theme.muted;
@@ -3952,6 +4692,62 @@
 		return Promise.resolve(true);
 	}
 
+	/**
+	 * Build deterministic per-move animation intervals for smooth GIF export
+	 * (animates outer face turns, wide moves, slices, AND whole-cube x/y/z rotations!).
+	 */
+	function buildGifAnimationTimeline(rec, parsedMoves, parsedRawMoves, rawMoveTimes, discretePlayTimes, timelineInspMs, gyroActiveGif) {
+		var startStepIdx = 0;
+		var moves = (rec && rec.moves) ? rec.moves : [];
+		while (startStepIdx < moves.length && moves[startStepIdx].isInspection) startStepIdx++;
+		var items = [];
+		var prevEnd = 0;
+
+		if (gyroActiveGif) {
+			for (var r = 0; r < (parsedRawMoves || []).length; r++) {
+				var rm = parsedRawMoves[r];
+				if (!rm) continue;
+				var rawRel = Math.max(0, (rawMoveTimes[r] || 0) - (timelineInspMs || 0));
+				var isDblR = Math.abs(rm[3]) === 2;
+				var durR = isDblR ? 110 : 75;
+				var stR = Math.max(prevEnd, rawRel - Math.round(durR * 0.65));
+				var enR = stR + durR;
+				items.push({ move: rm, startMs: stR, endMs: enR, isRot: false, rawIdx: r });
+				prevEnd = enR;
+			}
+		} else {
+			for (var i = startStepIdx; i < moves.length; i++) {
+				var pm = parsedMoves ? parsedMoves[i] : null;
+				if (!pm) continue;
+				var mvObj = moves[i];
+				var isRot = !!mvObj.isRot;
+				var isDbl = Math.abs(pm[3]) === 2;
+				var baseStart = (discretePlayTimes && typeof discretePlayTimes[i] === 'number')
+					? Math.max(0, discretePlayTimes[i] - (timelineInspMs || 0))
+					: Math.max(0, mvObj.ts || 0);
+				var nextStart = Infinity;
+				if (i + 1 < moves.length) {
+					nextStart = (discretePlayTimes && typeof discretePlayTimes[i + 1] === 'number')
+						? Math.max(0, discretePlayTimes[i + 1] - (timelineInspMs || 0))
+						: Math.max(0, moves[i + 1].ts || 0);
+				}
+				var nomDur = isRot ? (isDbl ? 180 : 130) : (isDbl ? 125 : 85);
+				var st = Math.max(prevEnd, baseStart);
+				var avail = nextStart > st ? (nextStart - st) : nomDur;
+				var dur = Math.max(48, Math.min(nomDur, Math.max(48, avail)));
+				var en = st + dur;
+				items.push({ move: pm, startMs: st, endMs: en, isRot: isRot, stepIdx: i + 1 });
+				prevEnd = en;
+			}
+		}
+
+		return {
+			startStepIdx: startStepIdx,
+			items: items,
+			endMs: prevEnd
+		};
+	}
+
 	function openCubeDbModal(scrambleStr, rawSolStr, solveMeta) {
 		cleanupActivePlayer();
 
@@ -3959,7 +4755,8 @@
 		var solveIdx = solveMeta && typeof solveMeta.idx === 'number' ? solveMeta.idx : null;
 		var solveMs = (timeObj && timeObj[0] && timeObj[0][1] > 0) ? timeObj[0][1] : 0;
 		var penalty = (timeObj && timeObj[0]) ? timeObj[0][0] : 0;
-		var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : (typeof LANG_CUR !== 'undefined' && /^ru/i.test(String(LANG_CUR)));
+		var loc = getLocale();
+		var isRu = (loc === 'ru');
 		var activeMethod = CSTPP.getSolvingMethod ? CSTPP.getSolvingMethod() : 'cfop';
 
 		// If inspection time was added into solveMs (cstppInspInTime), keep step execution timing / TPS / Fluency accurate
@@ -3985,9 +4782,12 @@
 		var timelineCv = document.createElement('canvas');
 		timelineCv.className = 'cstpp-timeline-cv';
 		timelineCv.height = 46;
-		timelineCv.title = isRu
-			? 'Кликните или тяните для перемотки (темнее = реког, ярче = экзек)'
-			: 'Click or drag to scrub (darker = recog, brighter = exec)';
+		timelineCv.title = L(
+			'Click or drag to scrub (muted = recog, vivid = exec)',
+			'Кликните или тяните для перемотки (темнее = реког, ярче = экзек)',
+			'Haz clic o arrastra para mover (tenue = recog, vivo = ejec)',
+			'クリックまたはドラッグでシーク（淡色 = 判断、濃色 = 実行）'
+		);
 		var timelineMeta = document.createElement('div');
 		timelineMeta.className = 'cstpp-timeline-meta';
 		timelineWrap.appendChild(timelineCv);
@@ -4005,8 +4805,8 @@
 
 		function updateTimelineMeta() {
 			var reTot = computeTimelineRecogExecTotals(rec);
-			var recogLbl = (isRu ? 'Реког ' : 'Recog ') + fmtSec(reTot.recogMs) + 's (' + reTot.recogPct + '%)';
-			var execLbl = (isRu ? 'Экзек ' : 'Exec ') + fmtSec(reTot.execMs) + 's (' + reTot.execPct + '%)';
+			var recogLbl = L('Recog ', 'Реког ', 'Recog ', '判断 ') + fmtSec(reTot.recogMs) + 's (' + reTot.recogPct + '%)';
+			var execLbl = L('Exec ', 'Экзек ', 'Ejec ', '実行 ') + fmtSec(reTot.execMs) + 's (' + reTot.execPct + '%)';
 			timelineMeta.innerHTML =
 				'<span class="cstpp-tl-swatch cstpp-tl-swatch-recog" aria-hidden="true"></span>' + recogLbl +
 				' · ' +
@@ -4059,23 +4859,39 @@
 			b.className = 'cstpp-recons-ctl';
 			return b;
 		}
-		var btnStart = makeBtn('⏮', isRu ? 'В начало' : 'Start');
-		var btnPrev = makeBtn('◀', isRu ? 'Шаг назад (←)' : 'Prev (←)');
-		var btnPlay = makeBtn('▶', isRu ? 'Воспроизвести (Space)' : 'Play / Pause (Space)');
-		var btnNext = makeBtn('▶|', isRu ? 'Шаг вперёд (→)' : 'Next (→)');
-		var btnEnd = makeBtn('⏭', isRu ? 'В конец' : 'End');
+		var btnStart = makeBtn('⏮', L('Start', 'В начало', 'Inicio', '最初へ'));
+		var btnPrev = makeBtn('◀', L('Prev (←)', 'Шаг назад (←)', 'Anterior (←)', '1手戻る (←)'));
+		var btnPlay = makeBtn('▶', L('Play / Pause (Space)', 'Воспроизвести (Space)', 'Reproducir / Pausar (Space)', '再生 / 一時停止 (Space)'));
+		var btnNext = makeBtn('▶|', L('Next (→)', 'Шаг вперёд (→)', 'Siguiente (→)', '1手進む (→)'));
+		var btnEnd = makeBtn('⏭', L('End', 'В конец', 'Fin', '最後へ'));
 
-		var speeds = [0.25, 0.5, 0.75, 1, 1.5, 2];
-		var speedIdx = 3;
-		var btnSpeed = makeBtn('1x', isRu ? 'Скорость' : 'Playback speed');
+		var playSpeed = 1.0;
+		var speedRow = document.createElement('div');
+		speedRow.className = 'cstpp-recons-speed-row';
+		var speedLbl = document.createElement('span');
+		speedLbl.className = 'cstpp-recons-speed-lbl';
+		speedLbl.textContent = L('Speed', 'Скорость', 'Velocidad', '速度');
+		var speedSlider = document.createElement('input');
+		speedSlider.type = 'range';
+		speedSlider.className = 'cstpp-recons-speed-range';
+		speedSlider.min = '0.25';
+		speedSlider.max = '3';
+		speedSlider.step = '0.05';
+		speedSlider.value = '1';
+		speedSlider.title = L('Playback speed (0.25x – 3.00x)', 'Скорость воспроизведения (0.25x – 3.00x)', 'Velocidad de reproducción (0.25x – 3.00x)', '再生速度 (0.25x – 3.00x)');
+		var btnSpeed = makeBtn('1.00x', L('Click to reset speed to 1.00x', 'Нажмите для сброса на 1.00x', 'Clic para restablecer a 1.00x', 'クリックで1.00xにリセット'));
+		btnSpeed.className = 'cstpp-recons-ctl cstpp-recons-speed-val';
+		speedRow.appendChild(speedLbl);
+		speedRow.appendChild(speedSlider);
+		speedRow.appendChild(btnSpeed);
 
 		var hasGyroFrames = !!(rec.gyroFrames && rec.gyroFrames.length >= 10);
 		var useGyroReplay = hasGyroFrames;
 		var btnGyroReplay = null;
 		if (hasGyroFrames) {
 			btnGyroReplay = makeBtn(
-				isRu ? 'Гиро: ВКЛ' : 'Gyro: ON',
-				isRu ? 'Воспроизводить реальные повороты с гироскопа' : 'Replay real continuous gyroscope rotations'
+				L('Gyro: ON', 'Гиро: ВКЛ', 'Giro: ON', 'ジャイロ: ON'),
+				L('Replay real continuous gyroscope rotations', 'Воспроизводить реальные повороты с гироскопа', 'Reproducir rotaciones reales del giroscopio', '記録された実際のジャイロ回転を再生')
 			);
 		}
 
@@ -4084,9 +4900,9 @@
 		btnRow.appendChild(btnPlay);
 		btnRow.appendChild(btnNext);
 		btnRow.appendChild(btnEnd);
-		btnRow.appendChild(btnSpeed);
 		if (btnGyroReplay) btnRow.appendChild(btnGyroReplay);
 		controls.appendChild(btnRow);
+		controls.appendChild(speedRow);
 		left.appendChild(controls);
 
 		// Right pane: CubeDB Header + Scramble + Cross Advisor + Annotated Moves + Breakdown Table + Actions
@@ -4098,7 +4914,7 @@
 		var timeText = penalty === -1 ? 'DNF' : (fmtSec((solveMs || rec.totalMs) + (penalty > 0 ? penalty : 0)) + (penalty > 0 ? '+' : ''));
 		var methodSel = document.createElement('select');
 		methodSel.className = 'cstpp-recons-method-sel';
-		[['cfop', 'CFOP'], ['roux', 'Roux'], ['zz', 'ZZ'], ['zb', 'ZB'], ['beginner', isRu ? 'Новичковый' : "Beginner's"]].forEach(function (pair) {
+		[['cfop', 'CFOP'], ['roux', 'Roux'], ['zz', 'ZZ'], ['zb', 'ZB'], ['beginner', L("Beginner's", 'Новичковый', 'Principiante', '初心者法')]].forEach(function (pair) {
 			var o = document.createElement('option');
 			o.value = pair[0];
 			o.textContent = pair[1];
@@ -4115,8 +4931,10 @@
 			mSp.className = 'cstpp-recons-meta';
 			mSp.textContent = rec.totalStm + ' STM / ' + rec.totalEtm + ' ETM · ' + rec.tps.toFixed(2) + ' TPS';
 			var bSp = document.createElement('span');
-			bSp.className = 'cstpp-recons-badge';
-			bSp.textContent = rec.sourceMode === 'gyro' ? 'Gyro' : (rec.sourceMode === 'vcube' ? 'VCube' : 'Auto');
+			bSp.className = 'cstpp-recons-badge' + (rec.sourceMode === 'edited' ? ' is-edited' : '');
+			bSp.textContent = rec.sourceMode === 'edited'
+				? L('Edited', 'Изм.', 'Editado', '編集済')
+				: (rec.sourceMode === 'gyro' ? 'Gyro' : (rec.sourceMode === 'vcube' ? 'VCube' : 'Auto'));
 			header.appendChild(tSp);
 			header.appendChild(mSp);
 			header.appendChild(methodSel);
@@ -4135,7 +4953,7 @@
 
 		var scrBox = document.createElement('div');
 		scrBox.className = 'cstpp-recons-scramble';
-		scrBox.textContent = (isRu ? 'Скрамбл: ' : 'Scramble: ') + rec.scramble;
+		scrBox.textContent = L('Scramble: ', 'Скрамбл: ', 'Mezcla: ', 'スクランブル: ') + rec.scramble;
 		right.appendChild(scrBox);
 
 		// Optimal Advisor line (all 4 methods: Cross/X-Cross for CFOP & ZB, FB for Roux, EOLine/EOCross for ZZ)
@@ -4161,10 +4979,10 @@
 				var toggleBtn = document.createElement('input');
 				toggleBtn.type = 'button';
 				toggleBtn.className = 'cstpp-adv-toggle';
-				toggleBtn.value = xcrossMode ? (isRu ? 'Крест' : 'Cross') : 'X-Cross';
+				toggleBtn.value = xcrossMode ? L('Cross', 'Крест', 'Cruz', 'クロス') : 'X-Cross';
 				toggleBtn.title = xcrossMode
-					? (isRu ? 'Показать оптимальный крест' : 'Show optimal Cross')
-					: (isRu ? 'Посчитать оптимальный X-Cross на этой грани' : 'Compute optimal X-Cross on this face');
+					? L('Show optimal Cross', 'Показать оптимальный крест', 'Mostrar cruz óptima', '最適クロスを表示')
+					: L('Compute optimal X-Cross on this face', 'Посчитать оптимальный X-Cross на этой грани', 'Calcular X-Cross óptimo en esta cara', 'この面の最適X-Crossを計算');
 				toggleBtn.addEventListener('click', function () {
 					xcrossMode = !xcrossMode;
 					if (xcrossMode) {
@@ -4194,34 +5012,68 @@
 		var modeBar = document.createElement('div');
 		modeBar.className = 'cstpp-recons-modebar';
 		var showRaw = false;
+		var editMode = 'off'; // 'off' | 'interactive' | 'text'
+		var activeRotEditIdx = -1;
+		var inlineEditStepIdx = -1;
 		var btnMode = document.createElement('input');
 		btnMode.type = 'button';
-		btnMode.value = isRu ? ('Вид: CubeDB (' + formatMethodBadge(rec) + ')') : ('View: CubeDB (' + formatMethodBadge(rec) + ')');
+		btnMode.value = L('View: CubeDB (', 'Вид: CubeDB (', 'Vista: CubeDB (', '表示: CubeDB (') + formatMethodBadge(rec) + ')';
+		var btnEdit = document.createElement('input');
+		btnEdit.type = 'button';
+		btnEdit.className = 'cstpp-recons-edit-btn';
+		btnEdit.value = L('Edit', 'Редактор', 'Editar', '編集');
+		btnEdit.title = L(
+			'Edit reconstruction moves (click rotations or ✎ per step)',
+			'Редактировать ходы реконструкции (клик по повороту или ✎ у этапа)',
+			'Editar los giros de la reconstrucción (clic en rotaciones o ✎ por paso)',
+			'リコンストラクションを編集（持ち替えをクリックまたは各行の✎）'
+		);
+		var btnResetEdit = document.createElement('input');
+		btnResetEdit.type = 'button';
+		btnResetEdit.className = 'cstpp-recons-reset-btn';
+		btnResetEdit.value = L('Reset', 'Сброс', 'Restablecer', 'リセット');
+		btnResetEdit.title = L(
+			'Revert manual edits back to automatic reconstruction',
+			'Сбросить ручные правки и вернуть автореконструкцию',
+			'Revertir ediciones manuales a la reconstrucción automática',
+			'手動編集を取り消して自動リコンストラクションに戻す'
+		);
+		btnResetEdit.style.display = rec.sourceMode === 'edited' ? '' : 'none';
 		var btnCopy = document.createElement('input');
 		btnCopy.type = 'button';
-		btnCopy.value = isRu ? 'Копировать рекон' : 'Copy CubeDB';
+		btnCopy.value = L('Copy CubeDB', 'Копировать рекон', 'Copiar recon', 'リコンをコピー');
 		var btnCopyShare = document.createElement('input');
 		btnCopyShare.type = 'button';
-		btnCopyShare.value = isRu ? 'Текст (Discord/TG)' : 'Copy Text';
+		btnCopyShare.value = L('Copy Text', 'Текст (Discord/TG)', 'Texto (Discord/TG)', 'テキスト (Discord/TG)');
 		var btnSharePng = document.createElement('input');
 		btnSharePng.type = 'button';
-		btnSharePng.value = isRu ? 'PNG карточка' : 'Share PNG';
+		btnSharePng.value = L('Share PNG', 'PNG карточка', 'Tarjeta PNG', 'PNGカード');
 		var btnShareGif = document.createElement('input');
 		btnShareGif.type = 'button';
-		btnShareGif.value = isRu ? 'GIF карточка' : 'Share GIF';
+		btnShareGif.value = L('Share GIF', 'GIF карточка', 'Tarjeta GIF', 'GIFカード');
 		var linkCubeDb = document.createElement('a');
 		linkCubeDb.href = rec.cubeDbUrl;
 		linkCubeDb.target = '_blank';
 		linkCubeDb.rel = 'noopener noreferrer';
 		linkCubeDb.className = 'cstpp-recons-link click';
-		linkCubeDb.textContent = isRu ? 'Открыть в CubeDB ↗' : 'Open in CubeDB ↗';
+		linkCubeDb.textContent = L('Open in CubeDB ↗', 'Открыть в CubeDB ↗', 'Abrir en CubeDB ↗', 'CubeDBで開く ↗');
+
+		var linkAo1k = document.createElement('a');
+		linkAo1k.href = rec.ao1kUrl;
+		linkAo1k.target = '_blank';
+		linkAo1k.rel = 'noopener noreferrer';
+		linkAo1k.className = 'cstpp-recons-link click';
+		linkAo1k.textContent = L('Open in Ao1K ↗', 'Открыть в Ao1K ↗', 'Abrir en Ao1K ↗', 'Ao1Kで開く ↗');
 
 		modeBar.appendChild(btnMode);
+		modeBar.appendChild(btnEdit);
+		modeBar.appendChild(btnResetEdit);
 		modeBar.appendChild(btnCopy);
 		modeBar.appendChild(btnCopyShare);
 		modeBar.appendChild(btnSharePng);
 		modeBar.appendChild(btnShareGif);
 		modeBar.appendChild(linkCubeDb);
+		modeBar.appendChild(linkAo1k);
 		right.appendChild(modeBar);
 
 		var algBox = document.createElement('div');
@@ -4230,11 +5082,249 @@
 
 		var moveSpans = [];
 		var lastHighlightedStep = -1;
+
+		function formatEditError(res) {
+			if (!res || res.ok) return '';
+			if (res.error === 'invalid_token') {
+				return L(
+					'Invalid move: "' + res.invalidToken + '"',
+					'Неизвестный ход: «' + res.invalidToken + '»',
+					'Giro inválido: "' + res.invalidToken + '"',
+					'無効な手順: "' + res.invalidToken + '"'
+				);
+			}
+			return L(
+				'Cube state does not match this solve',
+				'Состояние куба не совпадает со сборкой',
+				'El estado del cubo no coincide con la resolución',
+				'キューブの状態がこのソルブと一致しません'
+			);
+		}
+
+		function formatFullEditorSeed() {
+			var lines = [];
+			for (var i = 0; i < rec.steps.length; i++) {
+				var st = rec.steps[i];
+				var mvs = (st.moves || []).map(function (m) { return m.move.str; }).join(' ');
+				if (st.isInspection) {
+					lines.push((mvs ? (mvs + ' ') : '') + '// inspection');
+				} else {
+					lines.push((mvs ? (mvs + ' ') : '') + '// ' + st.label);
+				}
+			}
+			return lines.join('\n');
+		}
+
+		function applyUpdatedReconMoves(nextMoves, isManualEdit, keepEditMode) {
+			stopPlayback();
+			activeRotEditIdx = -1;
+			inlineEditStepIdx = -1;
+			if (!keepEditMode) {
+				editMode = 'off';
+				btnEdit.classList.remove('is-active');
+			}
+
+			if (isManualEdit) {
+				if (CSTPP.saveReconEdit) {
+					CSTPP.saveReconEdit(rec.scramble, rec.rawSol, { moves: nextMoves });
+				}
+				rec.moves = nextMoves;
+				rec.sourceMode = 'edited';
+			} else {
+				if (CSTPP.deleteReconEdit) {
+					CSTPP.deleteReconEdit(rec.scramble, rec.rawSol);
+				}
+				var fresh = reconstructSolve(scrambleStr, rawSolStr, reconExecMs, null, activeMethod);
+				rec.moves = fresh.moves;
+				rec.sourceMode = fresh.sourceMode;
+			}
+			clearStmCache();
+
+			var totEtm = 0;
+			for (var mi = 0; mi < rec.moves.length; mi++) {
+				if (!rec.moves[mi].isInspection) totEtm++;
+			}
+			rec.totalEtm = totEtm;
+			rec.totalStm = countCanonicalStm(rec.moves);
+			rec.tps = rec.totalMs > 0 ? rec.totalStm / (rec.totalMs / 1000) : 0;
+			rec.zzVariant = activeMethod === 'zz' ? detectZzVariant(rec.scramble, rec.moves) : null;
+			var effM = (activeMethod === 'zz' && rec.zzVariant === 'eoline') ? 'zzline' : activeMethod;
+			rec.steps = splitIntoMethodSteps(rec.scramble, rec.moves, rec.totalMs, effM);
+			var totTurn = 0;
+			for (var sf = 0; sf < rec.steps.length; sf++) {
+				if (!rec.steps[sf].isInspection) totTurn += (rec.steps[sf].turnMs || 0);
+			}
+			rec.totalTurnMs = totTurn;
+			rec.totalFluency = rec.totalMs > 0 ? Math.min(100, Math.max(0, (totTurn / rec.totalMs) * 100)) : 0;
+			rec.skipTags = extractSkipTagsFromSteps(rec.steps, activeMethod);
+			rec.extraMoves = analyzeExtraMoves(rec.moves, rec.steps, rec.totalStm, rec.totalEtm);
+			rec._tlCurveCache = null;
+			rec.cubeDbText = buildCubeDbText(rec.scramble, rec.steps, rec.totalMs, rec.totalStm, rec.totalEtm);
+			rec.cubeDbUrl = buildCubeDbUrl(rec.scramble, rec.steps, rec.totalMs);
+			rec.ao1kUrl = buildAo1kUrl(rec.scramble, rec.steps, rec.totalMs, rec.totalStm, rec.tps);
+			linkCubeDb.href = rec.cubeDbUrl;
+			linkAo1k.href = rec.ao1kUrl;
+			btnResetEdit.style.display = rec.sourceMode === 'edited' ? '' : 'none';
+
+			if (scene) {
+				parsedMoves = [];
+				for (var pi = 0; pi < rec.moves.length; pi++) {
+					var pm = scene.parseScramble(rec.moves[pi].str, false);
+					parsedMoves.push(pm.length > 0 ? pm[0] : null);
+				}
+			}
+			rebuildDiscretePlayTimes();
+			slider.max = String(rec.moves.length);
+			curStep = Math.min(curStep, rec.moves.length);
+
+			renderHeader();
+			renderCrossAdvisor();
+			renderAlgBox();
+			renderTable();
+			renderExtraMoves();
+			renderInsights();
+			updateTimelineMeta();
+			if (scene) rebuildCubeToCurrent(curStep);
+			highlightMove(curStep);
+		}
+
+		var ROT_PICKER_OPTS = ['y', "y'", 'y2', 'x', "x'", 'x2', 'z', "z'", 'z2'];
+
 		function renderAlgBox() {
 			algBox.innerHTML = '';
 			moveSpans = new Array(rec.moves.length);
 			lastHighlightedStep = -1;
-			if (showRaw) {
+
+			if (editMode === 'text') {
+				var edWrap = document.createElement('div');
+				edWrap.className = 'cstpp-recons-editor';
+
+				var ta = document.createElement('textarea');
+				ta.className = 'cstpp-recons-editor-ta';
+				ta.spellcheck = false;
+				ta.value = formatFullEditorSeed();
+				ta.rows = Math.max(5, Math.min(11, rec.steps.length + 1));
+
+				var bar = document.createElement('div');
+				bar.className = 'cstpp-recons-editor-bar';
+
+				var stMsg = document.createElement('span');
+				stMsg.className = 'cstpp-recons-editor-status is-ok';
+
+				var btnBackInt = document.createElement('input');
+				btnBackInt.type = 'button';
+				btnBackInt.className = 'cstpp-recons-editor-cancel';
+				btnBackInt.value = L('Rotations', 'Повороты', 'Rotaciones', '持ち替え');
+
+				var btnSaveEd = document.createElement('input');
+				btnSaveEd.type = 'button';
+				btnSaveEd.className = 'cstpp-recons-editor-save';
+				btnSaveEd.value = L('Save', 'Сохранить', 'Guardar', '保存');
+
+				var btnCancelEd = document.createElement('input');
+				btnCancelEd.type = 'button';
+				btnCancelEd.className = 'cstpp-recons-editor-cancel';
+				btnCancelEd.value = L('Cancel', 'Отмена', 'Cancelar', 'キャンセル');
+
+				var lastValidMoves = null;
+				function validateFull() {
+					var res = buildEditedMovesFromFullText(rec, ta.value);
+					if (res.ok) {
+						lastValidMoves = res.moves;
+						var cStm = countCanonicalStm(res.moves);
+						stMsg.className = 'cstpp-recons-editor-status is-ok';
+						stMsg.textContent = L('✓ Valid (' + cStm + ' STM)', '✓ Корректно (' + cStm + ' STM)', '✓ Válido (' + cStm + ' STM)', '✓ 有効 (' + cStm + ' STM)');
+						btnSaveEd.disabled = false;
+					} else {
+						lastValidMoves = null;
+						stMsg.className = 'cstpp-recons-editor-status is-err';
+						stMsg.textContent = '✗ ' + formatEditError(res);
+						btnSaveEd.disabled = true;
+					}
+				}
+				ta.addEventListener('input', validateFull);
+				ta.addEventListener('keydown', function (ev) {
+					if (ev.key === 'Escape') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						editMode = 'off';
+						btnEdit.classList.remove('is-active');
+						renderAlgBox();
+						highlightMove(curStep);
+					} else if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter' && lastValidMoves) {
+						ev.preventDefault();
+						ev.stopPropagation();
+						applyUpdatedReconMoves(lastValidMoves, true, false);
+					}
+				});
+				btnBackInt.addEventListener('click', function () {
+					editMode = 'interactive';
+					activeRotEditIdx = -1;
+					renderAlgBox();
+				});
+				btnSaveEd.addEventListener('click', function () {
+					if (lastValidMoves) applyUpdatedReconMoves(lastValidMoves, true, false);
+				});
+				btnCancelEd.addEventListener('click', function () {
+					editMode = 'off';
+					btnEdit.classList.remove('is-active');
+					renderAlgBox();
+					highlightMove(curStep);
+				});
+
+				bar.appendChild(stMsg);
+				bar.appendChild(btnBackInt);
+				bar.appendChild(btnSaveEd);
+				bar.appendChild(btnCancelEd);
+				edWrap.appendChild(ta);
+				edWrap.appendChild(bar);
+				algBox.appendChild(edWrap);
+				validateFull();
+				setTimeout(function () { try { ta.focus(); } catch (e) {} }, 0);
+				return;
+			}
+
+			var isIntEdit = (editMode === 'interactive');
+			if (isIntEdit) {
+				var eBanner = document.createElement('div');
+				eBanner.className = 'cstpp-recons-edit-banner';
+				var eHint = document.createElement('span');
+				eHint.className = 'cstpp-recons-edit-hint';
+				eHint.textContent = L(
+					'Click any rotation (x/y/z) to change it & auto-adjust following moves · ✎ to edit step',
+					'Нажмите на поворот (x/y/z) — поменяется он, а ходы после него подстроятся сами · ✎ для строки',
+					'Haz clic en cualquier rotación (x/y/z) para cambiarla y ajustar los giros siguientes · ✎ para editar',
+					'回転 (x/y/z) をクリックすると変更し後続手順を自動調整 · ✎ で行編集'
+				);
+				var btnSwitchText = document.createElement('input');
+				btnSwitchText.type = 'button';
+				btnSwitchText.className = 'cstpp-recons-inline-btn';
+				btnSwitchText.value = L('Text', 'Текст', 'Texto', 'テキスト');
+				btnSwitchText.addEventListener('click', function () {
+					editMode = 'text';
+					activeRotEditIdx = -1;
+					inlineEditStepIdx = -1;
+					renderAlgBox();
+				});
+				var btnDoneEdit = document.createElement('input');
+				btnDoneEdit.type = 'button';
+				btnDoneEdit.className = 'cstpp-recons-inline-btn';
+				btnDoneEdit.value = L('Done', 'Готово', 'Listo', '完了');
+				btnDoneEdit.addEventListener('click', function () {
+					editMode = 'off';
+					activeRotEditIdx = -1;
+					inlineEditStepIdx = -1;
+					btnEdit.classList.remove('is-active');
+					renderAlgBox();
+					highlightMove(curStep);
+				});
+				eBanner.appendChild(eHint);
+				eBanner.appendChild(btnSwitchText);
+				eBanner.appendChild(btnDoneEdit);
+				algBox.appendChild(eBanner);
+			}
+
+			if (showRaw && !isIntEdit) {
 				var pre = document.createElement('div');
 				pre.className = 'cstpp-recons-line';
 				for (var i = 0; i < rec.moves.length; i++) {
@@ -4249,18 +5339,176 @@
 				algBox.appendChild(pre);
 				return;
 			}
+
+			var rotChipTitle = L(
+				'Click to change rotation & auto-adjust following moves',
+				'Нажмите, чтобы изменить поворот и автоматически подстроить следующие ходы',
+				'Clic para cambiar la rotación y ajustar los giros siguientes',
+				'クリックして持ち替えを変更し後続の手順を自動調整'
+			);
 			for (var s = 0; s < rec.steps.length; s++) {
 				var st = rec.steps[s];
 				var line = document.createElement('div');
-				line.className = 'cstpp-recons-line';
+				line.className = 'cstpp-recons-line' + (isIntEdit ? ' is-editable' : '');
+				line.setAttribute('data-step-idx', String(s));
+
+				if (inlineEditStepIdx === s) {
+					line.classList.add('is-inline-editing');
+					(function (stepIdx, stepObj) {
+						var initMvs = (stepObj.moves || []).map(function (it) { return it.move.str; }).join(' ');
+						var inp = document.createElement('input');
+						inp.type = 'text';
+						inp.className = 'cstpp-recons-inline-input';
+						inp.spellcheck = false;
+						inp.value = initMvs;
+						inp.placeholder = stepObj.isInspection ? "y x'" : "M' U R U'";
+
+						var ind = document.createElement('span');
+						ind.className = 'cstpp-recons-inline-ind is-ok';
+						ind.textContent = '✓';
+
+						var bOk = document.createElement('input');
+						bOk.type = 'button';
+						bOk.className = 'cstpp-recons-inline-btn is-ok';
+						bOk.value = '✓';
+						bOk.title = L('Save (Enter)', 'Сохранить (Enter)', 'Guardar (Enter)', '保存 (Enter)');
+
+						var bNo = document.createElement('input');
+						bNo.type = 'button';
+						bNo.className = 'cstpp-recons-inline-btn';
+						bNo.value = '✕';
+						bNo.title = L('Cancel (Esc)', 'Отмена (Esc)', 'Cancelar (Esc)', 'キャンセル (Esc)');
+
+						var cmtLbl = document.createElement('span');
+						cmtLbl.className = 'cstpp-recons-cmt';
+						cmtLbl.textContent = stepObj.isInspection ? '// inspection' : ('// ' + stepObj.label);
+
+						var errRow = document.createElement('div');
+						errRow.className = 'cstpp-recons-inline-err';
+
+						var validMoves = null;
+						function validateInline() {
+							var res = buildEditedMovesForStepReplace(rec, stepIdx, inp.value);
+							if (res.ok) {
+								validMoves = res.moves;
+								ind.className = 'cstpp-recons-inline-ind is-ok';
+								ind.textContent = '✓';
+								bOk.disabled = false;
+								errRow.textContent = '';
+								errRow.style.display = 'none';
+							} else {
+								validMoves = null;
+								ind.className = 'cstpp-recons-inline-ind is-err';
+								ind.textContent = '✗';
+								bOk.disabled = true;
+								errRow.textContent = formatEditError(res);
+								errRow.style.display = '';
+							}
+						}
+						inp.addEventListener('input', validateInline);
+						inp.addEventListener('keydown', function (ev) {
+							if (ev.key === 'Enter') {
+								ev.preventDefault();
+								ev.stopPropagation();
+								if (validMoves) applyUpdatedReconMoves(validMoves, true, isIntEdit);
+							} else if (ev.key === 'Escape') {
+								ev.preventDefault();
+								ev.stopPropagation();
+								inlineEditStepIdx = -1;
+								renderAlgBox();
+								highlightMove(curStep);
+							}
+						});
+						bOk.addEventListener('click', function (ev) {
+							ev.stopPropagation();
+							if (validMoves) applyUpdatedReconMoves(validMoves, true, isIntEdit);
+						});
+						bNo.addEventListener('click', function (ev) {
+							ev.stopPropagation();
+							inlineEditStepIdx = -1;
+							renderAlgBox();
+							highlightMove(curStep);
+						});
+
+						var rowTop = document.createElement('div');
+						rowTop.className = 'cstpp-recons-inline-row';
+						rowTop.appendChild(inp);
+						rowTop.appendChild(ind);
+						rowTop.appendChild(bOk);
+						rowTop.appendChild(bNo);
+						rowTop.appendChild(cmtLbl);
+						line.appendChild(rowTop);
+						line.appendChild(errRow);
+						validateInline();
+						setTimeout(function () { try { inp.focus(); inp.select(); } catch (e) {} }, 0);
+					})(s, st);
+					algBox.appendChild(line);
+					continue;
+				}
+
 				var movesPart = document.createElement('span');
 				movesPart.className = 'cstpp-recons-moves';
 				for (var m = 0; m < st.moves.length; m++) {
 					var item = st.moves[m];
+					if (isIntEdit && item.move.isRot && activeRotEditIdx === item.globalIdx) {
+						(function (gIdx, curRotStr) {
+							var picker = document.createElement('span');
+							picker.className = 'cstpp-recons-rot-picker';
+							for (var ri = 0; ri < ROT_PICKER_OPTS.length; ri++) {
+								(function (optStr) {
+									var rb = document.createElement('button');
+									rb.type = 'button';
+									rb.className = 'cstpp-recons-rot-opt' + (optStr === curRotStr ? ' is-cur-opt' : '');
+									rb.textContent = optStr;
+									rb.addEventListener('click', function (ev) {
+										ev.stopPropagation();
+										if (optStr === curRotStr) {
+											activeRotEditIdx = -1;
+											renderAlgBox();
+											return;
+										}
+										var rRes = replaceRotationAndConjugateTail(rec, gIdx, optStr);
+										if (rRes.ok) applyUpdatedReconMoves(rRes.moves, true, true);
+									});
+									picker.appendChild(rb);
+								})(ROT_PICKER_OPTS[ri]);
+							}
+							var rbDel = document.createElement('button');
+							rbDel.type = 'button';
+							rbDel.className = 'cstpp-recons-rot-opt is-del';
+							rbDel.textContent = '✕';
+							rbDel.title = L('Remove rotation & adjust following moves', 'Удалить поворот и подстроить следующие ходы', 'Eliminar rotación y ajustar giros siguientes', '持ち替えを削除して後続手順を調整');
+							rbDel.addEventListener('click', function (ev) {
+								ev.stopPropagation();
+								var dRes = replaceRotationAndConjugateTail(rec, gIdx, '');
+								if (dRes.ok) applyUpdatedReconMoves(dRes.moves, true, true);
+							});
+							var rbCls = document.createElement('button');
+							rbCls.type = 'button';
+							rbCls.className = 'cstpp-recons-rot-opt';
+							rbCls.textContent = '↩';
+							rbCls.title = L('Cancel', 'Отмена', 'Cancelar', 'キャンセル');
+							rbCls.addEventListener('click', function (ev) {
+								ev.stopPropagation();
+								activeRotEditIdx = -1;
+								renderAlgBox();
+							});
+							picker.appendChild(rbDel);
+							picker.appendChild(rbCls);
+							movesPart.appendChild(picker);
+						})(item.globalIdx, item.move.str);
+						movesPart.appendChild(document.createTextNode(' '));
+						continue;
+					}
+
 					var msp = document.createElement('span');
-					msp.className = 'cstpp-recons-mv' + (item.move.isRot ? ' is-rot' : '');
+					msp.className = 'cstpp-recons-mv' + (item.move.isRot ? ' is-rot' : '') + (isIntEdit && item.move.isRot ? ' is-rot-editable' : '');
 					msp.textContent = item.move.str;
 					msp.setAttribute('data-idx', String(item.globalIdx + 1));
+					if (isIntEdit && item.move.isRot) {
+						msp.setAttribute('data-rot-gidx', String(item.globalIdx));
+						msp.title = rotChipTitle;
+					}
 					moveSpans[item.globalIdx] = msp;
 					movesPart.appendChild(msp);
 					movesPart.appendChild(document.createTextNode(' '));
@@ -4278,6 +5526,22 @@
 				}
 				line.appendChild(movesPart);
 				line.appendChild(cmt);
+				if (isIntEdit) {
+					(function (stepIdxBtn) {
+						var bStepEd = document.createElement('button');
+						bStepEd.type = 'button';
+						bStepEd.className = 'cstpp-recons-step-edit-ico';
+						bStepEd.textContent = '✎';
+						bStepEd.title = L('Edit this step moves', 'Редактировать ходы этого этапа', 'Editar giros de este paso', 'このステップの手順を編集');
+						bStepEd.addEventListener('click', function (ev) {
+							ev.stopPropagation();
+							activeRotEditIdx = -1;
+							inlineEditStepIdx = stepIdxBtn;
+							renderAlgBox();
+						});
+						line.appendChild(bStepEd);
+					})(s);
+				}
 				algBox.appendChild(line);
 			}
 		}
@@ -4289,9 +5553,12 @@
 		function renderTable() {
 			tbl.innerHTML = '';
 			var thead = document.createElement('tr');
-			thead.innerHTML = isRu
-				? '<th>Этап</th><th>Время</th><th>STM</th><th>TPS</th><th title="t кручения / t этапа × 100%">Fluency</th><th>%</th>'
-				: '<th>Step</th><th>Time</th><th>STM</th><th>TPS</th><th title="t turning / t step × 100%">Fluency</th><th>%</th>';
+			thead.innerHTML = L(
+				'<th>Step</th><th>Time</th><th>STM</th><th>TPS</th><th title="t turning / t step × 100%">Fluency</th><th>%</th>',
+				'<th>Этап</th><th>Время</th><th>STM</th><th>TPS</th><th title="t кручения / t этапа × 100%">Fluency</th><th>%</th>',
+				'<th>Paso</th><th>Tiempo</th><th>STM</th><th>TPS</th><th title="t giro / t paso × 100%">Fluidez</th><th>%</th>',
+				'<th>ステップ</th><th>時間</th><th>STM</th><th>TPS</th><th title="回転時間 / ステップ時間 × 100%">Fluency</th><th>%</th>'
+			);
 			tbl.appendChild(thead);
 
 			for (var si = 0; si < rec.steps.length; si++) {
@@ -4326,7 +5593,7 @@
 			trTot.className = 'cstpp-recons-total';
 			var totFluTitle = fmtSec(rec.totalTurnMs) + 's / ' + fmtSec(rec.totalMs) + 's';
 			trTot.innerHTML =
-				'<td>' + (isRu ? 'Итого' : 'Total') + '</td>' +
+				'<td>' + L('Total', 'Итого', 'Total', '合計') + '</td>' +
 				'<td>' + fmtSec(rec.totalMs) + 's</td>' +
 				'<td>' + rec.totalStm + '</td>' +
 				'<td>' + rec.tps.toFixed(2) + '</td>' +
@@ -4350,10 +5617,31 @@
 				return;
 			}
 			extraMovesBox.style.display = '';
-			extraMovesBox.textContent = formatExtraMovesText(rec.extraMoves, isRu);
+			extraMovesBox.textContent = formatExtraMovesText(rec.extraMoves, loc);
 		}
 		renderExtraMoves();
 		right.appendChild(extraMovesBox);
+
+		// Mini-Coach Solve Insights (1–3 actionable hints)
+		var insightsBox = document.createElement('div');
+		insightsBox.className = 'cstpp-recons-insights';
+		function renderInsights() {
+			var list = computeSolveInsights(rec, loc);
+			insightsBox.innerHTML = '';
+			if (!list.length) {
+				insightsBox.style.display = 'none';
+				return;
+			}
+			insightsBox.style.display = '';
+			for (var ii = 0; ii < list.length; ii++) {
+				var row = document.createElement('div');
+				row.className = 'cstpp-recons-insight-item is-' + list[ii].kind;
+				row.textContent = (list[ii].kind === 'good' ? '✦ ' : '• ') + list[ii].text;
+				insightsBox.appendChild(row);
+			}
+		}
+		renderInsights();
+		right.appendChild(insightsBox);
 
 		root.appendChild(left);
 		root.appendChild(right);
@@ -4461,7 +5749,7 @@
 
 		function formatClockReadout(dispPlayMs) {
 			if (timelineInspMs > 0 && dispPlayMs < timelineInspMs) {
-				return (isRu ? 'ИНСП ' : 'INSP ') + fmtSec(dispPlayMs) + ' / ' + fmtSec(rec.totalMs);
+				return L('INSP ', 'ИНСП ', 'INSP ', '確認 ') + fmtSec(dispPlayMs) + ' / ' + fmtSec(rec.totalMs);
 			}
 			var solveRel = Math.max(0, dispPlayMs - timelineInspMs);
 			return fmtSec(Math.min(solveRel, rec.totalMs)) + ' / ' + fmtSec(rec.totalMs);
@@ -4504,7 +5792,7 @@
 		function rebuildCubeToCurrent(targetStep) {
 			if (!scene) return;
 			scene.initializeTwisty({ dimension: 3, faceColors: getFaceColors() });
-			if (scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, speeds[speedIdx]);
+			if (scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, playSpeed);
 			if (useGyroReplay && hasGyroFrames) {
 				if (parsedCenterOriMoves.length) scene.applyMoves(parsedCenterOriMoves);
 				if (parsedScrambleGyro.length) scene.applyMoves(parsedScrambleGyro);
@@ -4580,7 +5868,7 @@
 
 		function playLoop() {
 			if (!playing || activePlayer !== playerState) return;
-			var speed = speeds[speedIdx];
+			var speed = playSpeed;
 			var elapsedMs = playOriginSolveMs + (performance.now() - playOriginWall) * speed;
 
 			if (useGyroReplay && hasGyroFrames) {
@@ -4635,7 +5923,7 @@
 			if (curStep >= parsedMoves.length && (!useGyroReplay || curRawIdx >= parsedRawMoves.length)) {
 				goToStep(0, false, true);
 			}
-			if (scene && scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, speeds[speedIdx]);
+			if (scene && scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, playSpeed);
 			// Play smoothly from curStep (including animating inspection rotations from step 0 when gyro is OFF
 			// OR playing recorded inspection gyro when gyroInspMs > 0!)
 			if (useGyroReplay && hasGyroFrames && rec.gyroInspMs <= 0) {
@@ -4655,22 +5943,31 @@
 		btnPlay.addEventListener('click', togglePlay);
 		btnNext.addEventListener('click', function () { stopPlayback(); goToStep(curStep + 1, true); });
 		btnEnd.addEventListener('click', function () { stopPlayback(); goToStep(parsedMoves.length, false); });
-		btnSpeed.addEventListener('click', function () {
-			speedIdx = (speedIdx + 1) % speeds.length;
-			btnSpeed.value = speeds[speedIdx] + 'x';
-			if (scene && scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, speeds[speedIdx]);
+		function applyPlaySpeed(nextVal) {
+			var v = parseFloat(nextVal);
+			if (!isFinite(v)) v = 1;
+			playSpeed = Math.max(0.25, Math.min(3, Math.round(v * 20) / 20));
+			speedSlider.value = String(playSpeed);
+			btnSpeed.value = playSpeed.toFixed(2) + 'x';
+			if (scene && scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, playSpeed);
 			if (playing) {
 				playOriginSolveMs = curPlayMs;
 				playOriginWall = performance.now();
 			}
+		}
+		speedSlider.addEventListener('input', function () {
+			applyPlaySpeed(speedSlider.value);
+		});
+		btnSpeed.addEventListener('click', function () {
+			applyPlaySpeed(1.0);
 		});
 		if (btnGyroReplay) {
 			btnGyroReplay.addEventListener('click', function () {
 				stopPlayback();
 				useGyroReplay = !useGyroReplay;
 				btnGyroReplay.value = useGyroReplay
-					? (isRu ? 'Гиро: ВКЛ' : 'Gyro: ON')
-					: (isRu ? 'Гиро: ВЫКЛ' : 'Gyro: OFF');
+					? L('Gyro: ON', 'Гиро: ВКЛ', 'Giro: ON', 'ジャイロ: ON')
+					: L('Gyro: OFF', 'Гиро: ВЫКЛ', 'Giro: OFF', 'ジャイロ: OFF');
 				rebuildCubeToCurrent(curStep);
 				highlightMove(curStep);
 			});
@@ -4680,7 +5977,19 @@
 			goToStep(parseInt(slider.value, 10) || 0, false);
 		});
 		algBox.addEventListener('click', function (e) {
+			if (editMode === 'text') return;
 			var target = e.target;
+			if (target && target.closest && (target.closest('.is-inline-editing') || target.closest('.cstpp-recons-rot-picker'))) return;
+			if (editMode === 'interactive' && target && target.classList && target.classList.contains('is-rot-editable')) {
+				var rotGIdx = parseInt(target.getAttribute('data-rot-gidx'), 10);
+				if (!isNaN(rotGIdx)) {
+					stopPlayback();
+					inlineEditStepIdx = -1;
+					activeRotEditIdx = rotGIdx;
+					renderAlgBox();
+					return;
+				}
+			}
 			if (target && target.classList && target.classList.contains('cstpp-recons-mv')) {
 				var idxAttr = parseInt(target.getAttribute('data-idx'), 10);
 				if (!isNaN(idxAttr)) {
@@ -4689,11 +5998,33 @@
 				}
 			}
 		});
+
+		btnEdit.addEventListener('click', function () {
+			stopPlayback();
+			inlineEditStepIdx = -1;
+			activeRotEditIdx = -1;
+			if (editMode === 'off') {
+				editMode = 'interactive';
+				btnEdit.classList.add('is-active');
+			} else {
+				editMode = 'off';
+				btnEdit.classList.remove('is-active');
+			}
+			renderAlgBox();
+			if (editMode === 'off') highlightMove(curStep);
+		});
+		btnResetEdit.addEventListener('click', function () {
+			applyUpdatedReconMoves(null, false, false);
+		});
 		btnMode.addEventListener('click', function () {
+			editMode = 'off';
+			activeRotEditIdx = -1;
+			inlineEditStepIdx = -1;
+			btnEdit.classList.remove('is-active');
 			showRaw = !showRaw;
 			btnMode.value = showRaw
-				? (isRu ? 'Вид: По ходам' : 'View: Flat moves')
-				: (isRu ? ('Вид: CubeDB (' + formatMethodBadge(rec) + ')') : ('View: CubeDB (' + formatMethodBadge(rec) + ')'));
+				? L('View: Flat moves', 'Вид: По ходам', 'Vista: Giros planos', '表示: フラット手順')
+				: (L('View: CubeDB (', 'Вид: CubeDB (', 'Vista: CubeDB (', '表示: CubeDB (') + formatMethodBadge(rec) + ')');
 			renderAlgBox();
 			highlightMove(curStep);
 		});
@@ -4728,15 +6059,18 @@
 			rec.activeAdvisor = nextAdv;
 			rec.cubeDbText = buildCubeDbText(rec.scramble, rec.steps, rec.totalMs, rec.totalStm, rec.totalEtm);
 			rec.cubeDbUrl = buildCubeDbUrl(rec.scramble, rec.steps, rec.totalMs);
+			rec.ao1kUrl = buildAo1kUrl(rec.scramble, rec.steps, rec.totalMs, rec.totalStm, rec.tps);
 			linkCubeDb.href = rec.cubeDbUrl;
+			linkAo1k.href = rec.ao1kUrl;
 			if (!showRaw) {
-				btnMode.value = isRu ? ('Вид: CubeDB (' + formatMethodBadge(rec) + ')') : ('View: CubeDB (' + formatMethodBadge(rec) + ')');
+				btnMode.value = L('View: CubeDB (', 'Вид: CubeDB (', 'Vista: CubeDB (', '表示: CubeDB (') + formatMethodBadge(rec) + ')';
 			}
 			renderHeader();
 			renderCrossAdvisor();
 			renderAlgBox();
 			renderTable();
 			renderExtraMoves();
+			renderInsights();
 			updateTimelineMeta();
 			highlightMove(curStep, curPlayMs);
 		});
@@ -4744,25 +6078,25 @@
 			try {
 				if (scene && scene.renderNow) scene.renderNow();
 				var glCv = scene && scene.getCanvas ? scene.getCanvas() : cubeStage.querySelector('canvas');
-				var cardCv = buildShareCardCanvas(rec, glCv, isRu, timeText);
+				var cardCv = buildShareCardCanvas(rec, glCv, loc, timeText);
 				var fname = 'cstimer++_' + timeText.replace(/[^0-9a-zA-Z._-]/g, '') + '.png';
 				var origLabel = btnSharePng.value;
 
 				var notifyPng = function (copied, saved) {
 					if (copied && saved) {
-						btnSharePng.value = isRu ? '✓ Скопировано и сохранено' : '✓ Copied & saved';
+						btnSharePng.value = L('✓ Copied & saved', '✓ Скопировано и сохранено', '✓ Copiado y guardado', '✓ コピー＆保存完了');
 						if (typeof logohint !== 'undefined' && logohint.push) {
-							logohint.push(isRu ? 'PNG скопирована в буфер и сохранена' : 'PNG copied to clipboard & saved');
+							logohint.push(L('PNG copied to clipboard & saved', 'PNG скопирована в буфер и сохранена', 'PNG copiada al portapapeles y guardada', 'PNGをクリップボードにコピーして保存しました'));
 						}
 					} else if (copied) {
-						btnSharePng.value = isRu ? '✓ Скопировано в буфер' : '✓ Copied to clipboard';
+						btnSharePng.value = L('✓ Copied to clipboard', '✓ Скопировано в буфер', '✓ Copiado', '✓ コピーしました');
 						if (typeof logohint !== 'undefined' && logohint.push) {
-							logohint.push(isRu ? 'PNG карточка скопирована в буфер обмена' : 'PNG card copied to clipboard');
+							logohint.push(L('PNG card copied to clipboard', 'PNG карточка скопирована в буфер обмена', 'Tarjeta PNG copiada al portapapeles', 'PNGカードをクリップボードにコピーしました'));
 						}
 					} else if (saved) {
-						btnSharePng.value = isRu ? '✓ PNG сохранён' : '✓ PNG saved';
+						btnSharePng.value = L('✓ PNG saved', '✓ PNG сохранён', '✓ PNG guardado', '✓ PNG保存完了');
 						if (typeof logohint !== 'undefined' && logohint.push) {
-							logohint.push(isRu ? 'PNG карточка сохранена' : 'PNG card saved');
+							logohint.push(L('PNG card saved', 'PNG карточка сохранена', 'Tarjeta PNG guardada', 'PNGカードを保存しました'));
 						}
 					}
 					setTimeout(function () { btnSharePng.value = origLabel; }, 1800);
@@ -4788,7 +6122,7 @@
 					}
 					copyTask.then(function (copied) {
 						if (copied) {
-							btnSharePng.value = isRu ? '✓ В буфере…' : '✓ Copied…';
+							btnSharePng.value = L('✓ Copied…', '✓ В буфере…', '✓ Copiado…', '✓ コピー済…');
 						}
 						// Step 2: Open OS File Explorer Save dialog (user can Save or Cancel while keeping clipboard copy!)
 						saveBlobWithPicker(blob, fname, 'PNG Image', 'image/png', '.png').then(function (saved) {
@@ -4827,16 +6161,18 @@
 				setTimeout(function () {
 					try {
 						var gyroActiveGif = !!(useGyroReplay && hasGyroFrames);
-						var totalMs = Math.max(400, rec.totalMs || effectiveDurationMs || 1000);
-						var targetFrames = Math.max(14, Math.min(50, Math.round(totalMs / 110)));
-						var delayCs = Math.max(9, Math.min(18, Math.round((totalMs / targetFrames) / 10)));
+						var animPlan = buildGifAnimationTimeline(rec, parsedMoves, parsedRawMoves, rawMoveTimes, discretePlayTimes, timelineInspMs, gyroActiveGif);
+						var totalMs = Math.max(400, rec.totalMs || effectiveDurationMs || 1000, animPlan.endMs);
+						// Smooth ~16-18 fps GIF so every turn, slice, wide move & x/y/z rotation animates fluidly!
+						var targetFrames = Math.max(24, Math.min(130, Math.round(totalMs / 60)));
+						var delayCs = Math.max(4, Math.min(10, Math.round((totalMs / targetFrames) / 10)));
 						var frames = [];
 						var glCv = scene && scene.getCanvas ? scene.getCanvas() : cubeStage.querySelector('canvas');
 
 						// Prepare incremental 3D state at start of solve (after inspection)
-						var startStepIdx = 0;
-						while (startStepIdx < rec.moves.length && rec.moves[startStepIdx].isInspection) startStepIdx++;
-						var simRawIdx = 0;
+						var startStepIdx = animPlan.startStepIdx;
+						var animItems = animPlan.items;
+						var committedAnimIdx = 0;
 						var simStepIdx = startStepIdx;
 						if (scene) {
 							scene.initializeTwisty({ dimension: 3, faceColors: getFaceColors() });
@@ -4863,25 +6199,37 @@
 							var tMs = isLast ? totalMs : Math.round((fi / targetFrames) * totalMs);
 
 							if (scene) {
-								if (gyroActiveGif) {
-									var rawBatch = [];
-									var tGifTimeline = timelineInspMs + tMs;
-									while (simRawIdx < parsedRawMoves.length && (isLast || rawMoveTimes[simRawIdx] <= tGifTimeline)) {
-										if (parsedRawMoves[simRawIdx]) rawBatch.push(parsedRawMoves[simRawIdx]);
-										simRawIdx++;
+								if (scene.clearMovePreview) scene.clearMovePreview();
+								var commitBatch = [];
+								while (committedAnimIdx < animItems.length && (isLast || animItems[committedAnimIdx].endMs <= tMs)) {
+									commitBatch.push(animItems[committedAnimIdx].move);
+									committedAnimIdx++;
+								}
+								if (commitBatch.length) scene.applyMoves(commitBatch);
+
+								// Smoothly animate any turn or whole-cube rotation currently in progress at tMs!
+								if (!isLast && committedAnimIdx < animItems.length && scene.setMovePreview) {
+									var activeIt = animItems[committedAnimIdx];
+									if (tMs > activeIt.startMs && tMs < activeIt.endMs) {
+										var frac = (tMs - activeIt.startMs) / Math.max(1, activeIt.endMs - activeIt.startMs);
+										scene.setMovePreview(activeIt.move, frac);
 									}
-									if (rawBatch.length) scene.applyMoves(rawBatch);
+								}
+
+								if (gyroActiveGif) {
+									var tGifTimeline = timelineInspMs + tMs;
 									applyGyroAtMs(tGifTimeline);
 									while (simStepIdx < rec.moves.length && (isLast || Math.max(0, rec.moves[simStepIdx].ts || 0) <= tMs)) {
 										simStepIdx++;
 									}
 								} else {
-									var mvBatch = [];
-									while (simStepIdx < parsedMoves.length && (isLast || Math.max(0, rec.moves[simStepIdx].ts || 0) <= tMs)) {
-										if (parsedMoves[simStepIdx]) mvBatch.push(parsedMoves[simStepIdx]);
-										simStepIdx++;
+									if (isLast) {
+										simStepIdx = rec.moves.length;
+									} else if (committedAnimIdx < animItems.length && tMs > animItems[committedAnimIdx].startMs) {
+										simStepIdx = animItems[committedAnimIdx].stepIdx || simStepIdx;
+									} else if (committedAnimIdx > 0) {
+										simStepIdx = animItems[committedAnimIdx - 1].stepIdx || simStepIdx;
 									}
-									if (mvBatch.length) scene.applyMoves(mvBatch);
 								}
 								if (scene.renderNow) scene.renderNow();
 							} else {
@@ -4890,13 +6238,14 @@
 								}
 							}
 
-							drawGifCardFrame(offCtx, gifW, gifH, rec, glCv, theme, isRu, timeText, tMs, simStepIdx, isLast, gyroActiveGif);
+							drawGifCardFrame(offCtx, gifW, gifH, rec, glCv, theme, loc, timeText, Math.min(tMs, rec.totalMs || totalMs), simStepIdx, isLast, gyroActiveGif);
 							var imgData = offCtx.getImageData(0, 0, gifW, gifH).data;
 							frames.push({
 								rgba: new Uint8Array(imgData),
-								delayCs: isLast ? 200 : delayCs
+								delayCs: isLast ? 200 : (fi === 0 ? Math.max(delayCs, 25) : delayCs)
 							});
 						}
+						if (scene && scene.clearMovePreview) scene.clearMovePreview();
 
 						// Restore interactive 3D player camera & step back to where user was
 						if (scene && scene.setCameraOrbit && savedOrbit) {
@@ -4915,7 +6264,7 @@
 							theme.bg, theme.board, theme.reconBg, theme.fg, theme.muted, theme.border,
 							theme.button, theme.buttonText, theme.link, theme.logoBg, theme.logoFg, theme.pb,
 							aaFg1, aaFg2, aaLink,
-							'#6b7280', '#06b6d4', '#22c55e', '#3b82f6', '#6366f1', '#f97316', '#a855f7'
+							'#8c96a6', '#56b4c8', '#5ec28b', '#6898e5', '#8588e2', '#e2965e', '#b185db'
 						].concat(faceCols);
 						var gifBytes = CSTPP.gifEncoder.encodeGif(gifW, gifH, frames, seedColors);
 						var gifBlob = new Blob([gifBytes], { type: 'image/gif' });
@@ -4924,9 +6273,9 @@
 						saveBlobWithPicker(gifBlob, fname, 'GIF Animation', 'image/gif', '.gif').then(function (saved) {
 							btnShareGif.disabled = false;
 							if (saved) {
-								btnShareGif.value = isRu ? '✓ GIF сохранён' : '✓ GIF saved';
+								btnShareGif.value = L('✓ GIF saved', '✓ GIF сохранён', '✓ GIF guardado', '✓ GIF保存完了');
 								if (typeof logohint !== 'undefined' && logohint.push) {
-									logohint.push(isRu ? 'GIF карточка сохранена' : 'GIF card saved');
+									logohint.push(L('GIF card saved', 'GIF карточка сохранена', 'Tarjeta GIF guardada', 'GIFカードを保存しました'));
 								}
 								setTimeout(function () { btnShareGif.value = origLabel; }, 1800);
 							} else {
@@ -4986,7 +6335,7 @@
 		timelineCv.addEventListener('pointercancel', function () { tlScrubbing = false; });
 		btnCopy.addEventListener('click', function () {
 			var txt = rec.cubeDbText;
-			var okMsg = isRu ? 'Реконструкция скопирована' : 'CubeDB reconstruction copied';
+			var okMsg = L('CubeDB reconstruction copied', 'Реконструкция скопирована', 'Reconstrucción copiada', 'リコンストラクションをコピーしました');
 			if (typeof $ !== 'undefined' && $.clipboardCopy) {
 				$.clipboardCopy(txt).then(function () {
 					if (typeof logohint !== 'undefined' && logohint.push) logohint.push(okMsg);
@@ -4998,11 +6347,11 @@
 			}
 		});
 		btnCopyShare.addEventListener('click', function () {
-			var txt = formatReconShareText(rec, isRu, timeText);
+			var txt = formatReconShareText(rec, loc, timeText);
 			var origVal = btnCopyShare.value;
-			var okMsg = isRu ? 'Текст для Discord/TG скопирован' : 'Formatted reconstruction copied';
+			var okMsg = L('Formatted reconstruction copied', 'Текст для Discord/TG скопирован', 'Texto formateado copiado', 'Discord/TG用テキストをコピーしました');
 			var done = function () {
-				btnCopyShare.value = isRu ? '✓ Скопировано' : '✓ Copied';
+				btnCopyShare.value = L('✓ Copied', '✓ Скопировано', '✓ Copiado', '✓ コピー済');
 				if (typeof logohint !== 'undefined' && logohint.push) logohint.push(okMsg);
 				setTimeout(function () { btnCopyShare.value = origVal; }, 1400);
 			};
@@ -5038,7 +6387,7 @@
 		};
 		document.addEventListener('keydown', playerState.keyHandler, true);
 
-		var title = (isRu ? 'Реконструкция (CubeDB)' : 'CubeDB Reconstruction') +
+		var title = L('CubeDB Reconstruction', 'Реконструкция (CubeDB)', 'Reconstrucción (CubeDB)', 'リコンストラクション (CubeDB)') +
 			(solveIdx !== null ? ' — #' + (solveIdx + 1) : '');
 
 		kernel.showDialog(
@@ -5083,7 +6432,7 @@
 							rawMoveTimes.push(timelineInspMs + Math.max(0, rec.rawTokens[r].ts || 0));
 						}
 					}
-					if (scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, speeds[speedIdx]);
+					if (scene.setReconPlaybackMode) scene.setReconPlaybackMode(true, playSpeed);
 					var startStep = 0;
 					if (!(useGyroReplay && rec.gyroInspMs > 0)) {
 						while (startStep < rec.moves.length && rec.moves[startStep].isInspection) startStep++;
@@ -5141,6 +6490,11 @@
 			}, 0);
 		});
 
+		if (CSTPP.on) {
+			CSTPP.on('gyroStoreUpdated', clearStmCache);
+			CSTPP.on('reconEditUpdated', clearStmCache);
+		}
+
 		CSTPP.recons = {
 			reconstructSolve: reconstructSolve,
 			resolveReconExecMs: resolveReconExecMs,
@@ -5174,8 +6528,17 @@
 			optimizeReconRotations: optimizeReconRotations,
 			buildShareCardCanvas: buildShareCardCanvas,
 			drawGifCardFrame: drawGifCardFrame,
+			buildGifAnimationTimeline: buildGifAnimationTimeline,
+			normalizeEditedMoveToken: normalizeEditedMoveToken,
+			parseEditedMovesText: parseEditedMovesText,
+			conjugateMoveByOriDelta: conjugateMoveByOriDelta,
+			replaceRotationAndConjugateTail: replaceRotationAndConjugateTail,
+			buildEditedMovesForStepReplace: buildEditedMovesForStepReplace,
+			buildEditedMovesFromFullText: buildEditedMovesFromFullText,
 			openCubeDbModal: openCubeDbModal,
 			buildCubeDbUrl: buildCubeDbUrl,
+			buildAo1kUrl: buildAo1kUrl,
+			computeSolveInsights: computeSolveInsights,
 			verifyEquivalence: verifyEquivalence,
 			sampleGyroPlaybackQuat: sampleGyroPlaybackQuat
 		};

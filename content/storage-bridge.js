@@ -11,8 +11,44 @@
 	var GYRO_LOG_KEY = 'cstimer_pp_gyro_solves_v1';
 	var GYRO_ITEM_PREFIX = 'cstpp_g_';
 	var INSP_ITEM_PREFIX = 'cstpp_i_';
+	var RECON_ITEM_PREFIX = 'cstpp_r_';
 	var BACKUPS_KEY = 'cstpp_backups_v1';
 	var MAX_BACKUPS = 5;
+	var BATCH_CHUNK_SIZE = 40;
+
+	function setStorageInChunks(fullObj, onDone) {
+		var keys = Object.keys(fullObj);
+		if (!keys.length) {
+			if (onDone) onDone(true);
+			return;
+		}
+		var idx = 0;
+		var allOk = true;
+		function nextChunk() {
+			if (idx >= keys.length) {
+				if (onDone) onDone(allOk);
+				return;
+			}
+			var chunk = {};
+			var end = Math.min(keys.length, idx + BATCH_CHUNK_SIZE);
+			for (var i = idx; i < end; i++) {
+				chunk[keys[i]] = fullObj[keys[i]];
+			}
+			idx = end;
+			try {
+				chrome.storage.local.set(chunk, function () {
+					if (chrome.runtime && chrome.runtime.lastError) {
+						allOk = false;
+					}
+					nextChunk();
+				});
+			} catch (e) {
+				allOk = false;
+				nextChunk();
+			}
+		}
+		nextChunk();
+	}
 
 	function pushToPage(type, data) {
 		try {
@@ -45,6 +81,7 @@
 				}
 			}
 			var inspMap = {};
+			var reconMap = {};
 			var LEGACY_GYRO_PFX = 'cstpro_g_';
 			var LEGACY_INSP_PFX = 'cstpro_i_';
 			for (var k in res) {
@@ -59,10 +96,13 @@
 					mergedMap[k2.slice(GYRO_ITEM_PREFIX.length)] = res[k2];
 				} else if (k2.indexOf(INSP_ITEM_PREFIX) === 0 && typeof res[k2] === 'number') {
 					inspMap[k2.slice(INSP_ITEM_PREFIX.length)] = res[k2];
+				} else if (k2.indexOf(RECON_ITEM_PREFIX) === 0 && res[k2]) {
+					reconMap[k2.slice(RECON_ITEM_PREFIX.length)] = res[k2];
 				}
 			}
 			pushToPage('gyro_solves_loaded', { map: mergedMap });
 			pushToPage('insp_solves_loaded', { map: inspMap });
+			pushToPage('recon_edits_loaded', { map: reconMap });
 		});
 	}
 
@@ -126,15 +166,11 @@
 				}
 			}
 			if (hasI) {
-				try {
-					chrome.storage.local.set(iObj, function () {
-						if (iReqId) pushToPage('insp_batch_saved', { reqId: iReqId });
-					});
-				} catch (e) {
-					if (iReqId) pushToPage('insp_batch_saved', { reqId: iReqId });
-				}
+				setStorageInChunks(iObj, function (ok) {
+					if (iReqId) pushToPage('insp_batch_saved', { reqId: iReqId, ok: ok });
+				});
 			} else if (iReqId) {
-				pushToPage('insp_batch_saved', { reqId: iReqId });
+				pushToPage('insp_batch_saved', { reqId: iReqId, ok: true });
 			}
 		} else if (ev.data.type === 'save_gyro_batch' && ev.data.data && ev.data.data.map && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
 			var reqId = ev.data.data.reqId;
@@ -148,15 +184,35 @@
 				}
 			}
 			if (hasAny) {
-				try {
-					chrome.storage.local.set(batchObj, function () {
-						pushToPage('gyro_batch_saved', { reqId: reqId });
-					});
-				} catch (e) {
-					pushToPage('gyro_batch_saved', { reqId: reqId });
-				}
+				setStorageInChunks(batchObj, function (ok) {
+					pushToPage('gyro_batch_saved', { reqId: reqId, ok: ok });
+				});
 			} else {
-				pushToPage('gyro_batch_saved', { reqId: reqId });
+				pushToPage('gyro_batch_saved', { reqId: reqId, ok: true });
+			}
+		} else if (ev.data.type === 'save_recon_edit' && ev.data.data && ev.data.data.key && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			var rItem = {};
+			rItem[RECON_ITEM_PREFIX + ev.data.data.key] = ev.data.data.data;
+			try { chrome.storage.local.set(rItem); } catch (e) {}
+		} else if (ev.data.type === 'delete_recon_edit' && ev.data.data && ev.data.data.key && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			try { chrome.storage.local.remove(RECON_ITEM_PREFIX + ev.data.data.key); } catch (e) {}
+		} else if (ev.data.type === 'save_recon_edit_batch' && ev.data.data && ev.data.data.map && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			var rReqId = ev.data.data.reqId || null;
+			var rBatch = ev.data.data.map;
+			var rObj = {};
+			var hasR = false;
+			for (var rk in rBatch) {
+				if (Object.prototype.hasOwnProperty.call(rBatch, rk) && rBatch[rk]) {
+					rObj[RECON_ITEM_PREFIX + rk] = rBatch[rk];
+					hasR = true;
+				}
+			}
+			if (hasR) {
+				setStorageInChunks(rObj, function (ok) {
+					if (rReqId) pushToPage('recon_batch_saved', { reqId: rReqId, ok: ok });
+				});
+			} else if (rReqId) {
+				pushToPage('recon_batch_saved', { reqId: rReqId, ok: true });
 			}
 		} else if (ev.data.type === 'save_backup_snapshot' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
 			var bReqId = ev.data.data.reqId || null;
@@ -235,5 +291,10 @@
 
 	// Mark this csTimer tab as active immediately so the toolbar popup works even without a connected SmartCube.
 	// Storage read waits for core.js ('request_config' at document_idle) to avoid a redundant full-storage read.
+	try {
+		if (typeof document !== 'undefined' && document.documentElement && document.documentElement.setAttribute) {
+			document.documentElement.setAttribute('data-cstpp-bridge', '1');
+		}
+	} catch (e) {}
 	sendToBg({ type: 'cstimer_tab_ready', data: { onCsTimer: true, connected: false, level: null, name: '' } });
 })();

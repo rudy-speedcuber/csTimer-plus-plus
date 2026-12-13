@@ -335,11 +335,11 @@
 		// 5) Extend csTimer's native Options -> Virtual & Bluetooth -> Multi-phase (`vrcMP`) dropdown
 		//    Removes CFFFFOP (cf4op) & CFFFFOOPP (cf4o2p2) and adds Beginner's, ZZ, ZB, and 3BLD!
 		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
-			var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			var L = CSTPP.L || function (en) { return en; };
 			var rawBaseLabels = (typeof PROPERTY_VRCMPS === 'string' && PROPERTY_VRCMPS)
 				? PROPERTY_VRCMPS.split('|')
 				: ['None', 'CFOP', 'CF+OP', 'CFFFFOP', 'CFFFFOOPP', 'Roux'];
-			var lblNone = rawBaseLabels[0] || (isRu ? 'Ничего' : 'None');
+			var lblNone = rawBaseLabels[0] || L('None', 'Ничего', 'Ninguno', 'なし');
 			var lblCfop = rawBaseLabels[1] || 'CFOP';
 			var lblFp = rawBaseLabels[2] || 'CF+OP';
 			var lblRoux = rawBaseLabels[5] || 'Roux';
@@ -348,7 +348,7 @@
 			var extLabels = [
 				lblNone, lblCfop, lblFp, lblRoux,
 				'ZZ (EOCross)', 'ZZ (EOLine)', 'ZB',
-				isRu ? 'Новичковый' : "Beginner's",
+				L("Beginner's", 'Новичковый', 'Principiante', '初心者法'),
 				'3BLD'
 			];
 			var mpDesc = (typeof PROPERTY_VRCMP === 'string' && PROPERTY_VRCMP) ? PROPERTY_VRCMP : 'Multi-phase';

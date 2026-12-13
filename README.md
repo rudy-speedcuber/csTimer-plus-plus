@@ -2,12 +2,17 @@
 
 **100% offline** Manifest V3 browser extension for [csTimer](https://cstimer.net/) (Desktop Chrome / Edge / Brave & Android Kiwi / Mises Browser).
 Zero external servers, zero telemetry, zero CDNs — all 3D WebGL rendering, solvers, reconstructions, and GIF/PNG exports run locally in your browser.
+Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
+
+<p align="center">
+  <img src="docs/autorecon-preview.gif" alt="csTimer++ 3D Auto-Reconstruction Preview" width="720" />
+</p>
 
 ---
 
 ## Download & Install / Скачать и установить
 
-👉 **[Download latest release (`csTimer++-v1.2.1.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+👉 **[Download latest release (`csTimer++-v1.3.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).
@@ -39,11 +44,13 @@ Zero external servers, zero telemetry, zero CDNs — all 3D WebGL rendering, sol
   - Custom offline Three.js WebGL 3D SmartCube with smooth gyro tracking, battery toolbar popup (synced with csTimer's active theme), configurable `Reset Gyro` / `Reset State` gestures, optional **Record inspection** gyro capture, optional **SmartCube scramble sound** (beep on wrong move / chime when scrambled), and opt-in yaw drift compensation.
   - **Gyroscope Stackmat Simulation**: arm on table (green LCD), lift to start, drop on table to stop — with configurable start/stop hold times and optional WCA `+2` penalty detection (1 HTM off solved).
 - **CubeDB-Style 3D Auto-Reconstruction**
-  - Interactive 3D playback (continuous 60fps recorded gyro replay or smooth inferred rotations), **Recog + Exec** 2-part colored step timeline, **5 solving methods** (CFOP, Roux, ZZ EOLine/EOCross, ZB, Beginner's), Optimal Cross / X-Cross / FB / ZZ Advisors, Extra Moves & AUF analyzer, **one-click Copy Text (Discord / Telegram)**, and **100% offline Share PNG & animated GIF89a export**.
+  - Interactive 3D playback (continuous 60fps recorded gyro replay or smooth inferred rotations), redesigned soft **Recog + Exec** timeline with smoothed TPS curve, **5 solving methods** (CFOP, Roux, ZZ EOLine/EOCross, ZB, Beginner's), Optimal Cross / X-Cross / FB / ZZ Advisors, **Mini-Coach Solve Insights**, Extra Moves & AUF analyzer, direct **Open in CubeDB** & **Open in Ao1K (`ao1k.com`)** links, **one-click Copy Text (Discord / Telegram)**, and **100% offline Share PNG & animated GIF89a export**.
 - **`csTimer++` Scramble Category (right under `Input`)**
-  - **Cross (CN)**, **X-Cross (CN)**, and **F2L (CN)** 6-face color-neutral trainers.
-  - **Weakest Alg Trainer** — automatically targets your slowest OLL / PLL / CMLL / COLL / ZBLL cases from Algorithm Statistics.
-  - **Alg Drill** — drill selected case subsets or custom algorithms with live Recog/Exec/TPS & clean execution % tracking.
+  - 12 color-neutral auto-stop trainers for SmartCube & Virtual Cube, configurable via csTimer's native **Scramble Options (`⚙`) Length** input:
+    - **CFOP:** `Cross`, `X-Cross`, `XX-Cross`, `F2L`
+    - **ZZ:** `EOLine`, `EOCross`, `ZZ F2L`
+    - **Roux:** `First Block`, `F2B`, `Second Block`
+    - **Beginner's:** `Daisy`, `First Layer`
 - **Stats, Tools, Metronome & Local Auto-Backups**
   - Canonical **STM** (synced 1:1 with timer turns/TPS), **Fluency %**, real pre-solve **inspection time**, Custom Inspection Time (`1–600s`), **Include inspection in time**, **TPS Metronome** for Lookahead, Auto-tagging, **Algorithm Statistics**, and customizable **Options → Tools** visibility manager (all tools enabled by default).
   - **Automatic Local Session Backups** (compressed snapshots in `chrome.storage.local` with 1-click restore in Options → Global).

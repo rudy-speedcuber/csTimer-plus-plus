@@ -35,8 +35,12 @@
 	var MULTI_PUZZLE_RE = /^r(3(ni)?|23\d+w?|mngf)$/;
 	var TYPES_NNN = ['222', '333', '444', '555', '666', '777'];
 
-	function isRuLocale() {
-		return CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+	function L(en, ru, es, ja) {
+		return CSTPP.L ? CSTPP.L(en, ru, es, ja) : en;
+	}
+
+	function getLocale() {
+		return CSTPP.getLocale ? CSTPP.getLocale() : 'en';
 	}
 
 	function getActiveScrType() {
@@ -137,7 +141,8 @@
 			if (typeof window.speechSynthesis === 'undefined' || typeof window.SpeechSynthesisUtterance === 'undefined') return;
 			window.speechSynthesis.cancel();
 			var u = new window.SpeechSynthesisUtterance(text);
-			u.lang = isRuLocale() ? 'ru-RU' : 'en-US';
+			var loc = getLocale();
+			u.lang = loc === 'ru' ? 'ru-RU' : (loc === 'es' ? 'es-ES' : (loc === 'ja' ? 'ja-JP' : 'en-US'));
 			u.volume = getAudioVolume();
 			u.rate = 1.08;
 			window.speechSynthesis.speak(u);
@@ -253,10 +258,14 @@
 	}
 
 	function triggerMbldAutoStop() {
-		var ru = isRuLocale();
 		playMbldBeep(3);
 		if (typeof logohint !== 'undefined' && logohint.push) {
-			logohint.push(ru ? 'MBLD: время вышло!' : 'MBLD: Time limit reached!');
+			logohint.push(L(
+				'MBLD: Time limit reached!',
+				'MBLD: время вышло!',
+				'MBLD: ¡Tiempo límite alcanzado!',
+				'MBLD: 制限時間に達しました！'
+			));
 		}
 		try {
 			if (typeof timer !== 'undefined' && timer.status && timer.status() >= 1) {
@@ -295,13 +304,22 @@
 				mbldFiredIdx++;
 				playMbldBeep(1);
 				if (typeof logohint !== 'undefined' && logohint.push) {
-					var ru = isRuLocale();
 					if (mbldLimitMs > 0 && mbldLimitMs > markMs) {
 						var leftMin = Math.max(1, Math.round((mbldLimitMs - markMs) / 60000));
-						logohint.push(ru ? ('MBLD: осталось ' + leftMin + ' мин') : ('MBLD: ' + leftMin + ' min left'));
+						logohint.push(L(
+							'MBLD: ' + leftMin + ' min left',
+							'MBLD: осталось ' + leftMin + ' мин',
+							'MBLD: quedan ' + leftMin + ' min',
+							'MBLD: 残り ' + leftMin + ' 分'
+						));
 					} else {
 						var passedMin = Math.round(markMs / 60000);
-						logohint.push(ru ? ('MBLD: прошло ' + passedMin + ' мин') : ('MBLD: ' + passedMin + ' min elapsed'));
+						logohint.push(L(
+							'MBLD: ' + passedMin + ' min elapsed',
+							'MBLD: прошло ' + passedMin + ' мин',
+							'MBLD: ' + passedMin + ' min transcurridos',
+							'MBLD: ' + passedMin + ' 分経過'
+						));
 					}
 				}
 			}
@@ -371,7 +389,15 @@
 		var curMs = effList[lastIdx];
 		if (!isFinite(curMs) || curMs <= 0) return null;
 
-		var res = { isSinglePb: false, isAo5Pb: false, isAo12Pb: false, isWrPace: false, curMs: curMs, ao5Ms: Infinity, ao12Ms: Infinity };
+		var res = {
+			isSinglePb: false,
+			isAo5Pb: false,
+			isAo12Pb: false,
+			isWrPace: false,
+			curMs: curMs,
+			ao5Ms: Infinity,
+			ao12Ms: Infinity
+		};
 
 		// WR check
 		var wrMs = WCA_SINGLE_WR_MS[scrType];
@@ -434,11 +460,10 @@
 		var rec = evaluateSolveRecords(effList, scrType);
 		if (!rec) return;
 
-		var ru = isRuLocale();
 		var tags = [];
 		var isWrHit = (mode === 'pb_wca' && rec.isWrPace);
 		if (isWrHit) tags.push('WR (' + formatTimeShort(rec.curMs) + ')');
-		if (rec.isSinglePb) tags.push((ru ? 'PB одиночная ' : 'Single PB ') + formatTimeShort(rec.curMs));
+		if (rec.isSinglePb) tags.push(L('Single PB ', 'PB одиночная ', 'PB individual ', '単発PB ') + formatTimeShort(rec.curMs));
 		if (rec.isAo5Pb) tags.push('Ao5 PB ' + formatTimeShort(rec.ao5Ms));
 		if (rec.isAo12Pb) tags.push('Ao12 PB ' + formatTimeShort(rec.ao12Ms));
 		if (!tags.length) return;
@@ -452,10 +477,10 @@
 		var snd = kernel.getProp ? kernel.getProp('cstppRecSound', 'chime') : 'chime';
 		if (snd === 'off' || silentBld) return;
 		if (snd === 'voice') {
-			if (isWrHit) speakOffline(ru ? 'Мировой рекорд!' : 'World record pace!');
-			else if (rec.isSinglePb) speakOffline(ru ? 'Новый личный рекорд!' : 'New personal best!');
-			else if (rec.isAo5Pb) speakOffline(ru ? 'Новый рекорд авг 5!' : 'New average of 5 P B!');
-			else if (rec.isAo12Pb) speakOffline(ru ? 'Новый рекорд авг 12!' : 'New average of 12 P B!');
+			if (isWrHit) speakOffline(L('World record pace!', 'Мировой рекорд!', '¡Récord mundial!', '世界記録ペース！'));
+			else if (rec.isSinglePb) speakOffline(L('New personal best!', 'Новый личный рекорд!', '¡Nuevo récord personal!', '自己ベスト更新！'));
+			else if (rec.isAo5Pb) speakOffline(L('New average of 5 P B!', 'Новый рекорд авг 5!', '¡Nuevo récord de Ao5!', 'Ao5 自己ベスト更新！'));
+			else if (rec.isAo12Pb) speakOffline(L('New average of 12 P B!', 'Новый рекорд авг 12!', '¡Nuevo récord de Ao12!', 'Ao12 自己ベスト更新！'));
 		} else {
 			playPbChime(isWrHit);
 		}
@@ -469,7 +494,6 @@
 		var subs = parseMultiScrambles(type, scrStr);
 		if (subs.length < 2) return false;
 
-		var ru = isRuLocale();
 		var grid = document.createElement('div');
 		grid.className = 'cstpp-multiimg-grid';
 
@@ -511,7 +535,7 @@
 			})(subs[i], i);
 		}
 
-		var title = (ru ? 'Превью скрамблов (' : 'Scramble Gallery (') + subs.length + ')';
+		var title = L('Scramble Gallery (', 'Превью скрамблов (', 'Galería de mezclas (', 'スクランブル一覧 (') + subs.length + ')';
 		kernel.showDialog([$(grid), $.noop, undefined, $.noop], 'share', title);
 		return true;
 	}
@@ -536,58 +560,74 @@
 		if (CSTPP._plusInstalled) return;
 		CSTPP._plusInstalled = true;
 
-		var ru = isRuLocale();
-
 		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
 			if (CSTPP.registerOptionHelp) {
 				CSTPP.registerOptionHelp(
 					'cstppMultiImg',
-					ru ? 'Галерея превью для MBLD / Relay' : 'Multi-puzzle scramble gallery',
-					ru
-						? 'По клику на превью скрамбла для MBLD и Relay открывает полноразмерную галерею развёрток всех кубов сразу.'
-						: 'Clicking the scramble preview for MBLD or Relay opens a full gallery showing every puzzle image at once.'
+					L('Multi-puzzle scramble gallery', 'Галерея превью для MBLD / Relay', 'Galería de mezclas MBLD / Relay', 'MBLD / リレー スクランブル一覧'),
+					L(
+						'Clicking the scramble preview for MBLD or Relay opens a full gallery showing every puzzle image at once.',
+						'По клику на превью скрамбла для MBLD и Relay открывает полноразмерную галерею развёрток всех кубов сразу.',
+						'Al hacer clic en la vista previa de mezcla en MBLD o Relay se abre una galería completa con todos los cubos a la vez.',
+						'MBLDやリレーのスクランブル画像をクリックすると、すべてのキューブの展開図を一覧表示するギャラリーを開きます。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'cstppMbldStop',
-					ru ? 'MBLD: автостоп таймера' : 'MBLD: auto-stop timer',
-					ru
-						? 'Автоматически останавливает таймер по истечении лимита времени MBLD: ровно через 60 минут или по правилу WCA (10 мин на куб, максимум 60).'
-						: 'Automatically stops the timer when the MBLD time limit is reached: fixed 60 minutes or WCA rule (10 min per cube, max 60).'
+					L('MBLD: auto-stop timer', 'MBLD: автостоп таймера', 'MBLD: detención automática', 'MBLD: タイマー自動停止'),
+					L(
+						'Automatically stops the timer when the MBLD time limit is reached: fixed 60 minutes or WCA rule (10 min per cube, max 60).',
+						'Автоматически останавливает таймер по истечении лимита времени MBLD: ровно через 60 минут или по правилу WCA (10 мин на куб, максимум 60).',
+						'Detiene automáticamente el temporizador al alcanzar el límite de tiempo de MBLD: 60 minutos fijos o regla WCA (10 min por cubo, máx. 60).',
+						'MBLDの制限時間に達するとタイマーを自動停止します（固定60分、またはWCA規定の1個あたり10分・最大60分）。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'cstppMbldAlerts',
-					ru ? 'MBLD: звуковые оповещения' : 'MBLD: sound alerts',
-					ru
-						? 'Проигрывает звуковые сигналы во время попытки MBLD, чтобы ориентироваться во времени без взгляда на экран.'
-						: 'Plays audio chimes during MBLD attempts so you can track time without looking at the screen.'
+					L('MBLD: sound alerts', 'MBLD: звуковые оповещения', 'MBLD: alertas de sonido', 'MBLD: サウンド通知'),
+					L(
+						'Plays audio chimes during MBLD attempts so you can track time without looking at the screen.',
+						'Проигрывает звуковые сигналы во время попытки MBLD, чтобы ориентироваться во времени без взгляда на экран.',
+						'Reproduce tonos durante intentos de MBLD para controlar el tiempo sin mirar la pantalla.',
+						'MBLDの試技中にチャイム音を鳴らし、画面を見ずに経過時間を把握できます。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'cstppBldSilent',
-					ru ? 'Тихий режим BLD' : 'Silent BLD mode',
-					ru
-						? 'Отключает голосовую озвучку инспекции (8/12 сек) и штрафов +2 / DNF в дисциплинах вслепую (3BLD, 4BLD, 5BLD, MBLD).'
-						: 'Mutes inspection voice callouts (8s/12s) and +2 / DNF voice alerts during blindfolded events (3BLD, 4BLD, 5BLD, MBLD).'
+					L('Silent BLD mode', 'Тихий режим BLD', 'Modo BLD silencioso', 'BLD サイレントモード'),
+					L(
+						'Mutes inspection voice callouts (8s/12s) and +2 / DNF voice alerts during blindfolded events (3BLD, 4BLD, 5BLD, MBLD).',
+						'Отключает голосовую озвучку инспекции (8/12 сек) и штрафов +2 / DNF в дисциплинах вслепую (3BLD, 4BLD, 5BLD, MBLD).',
+						'Silencia los avisos de voz de inspección (8s/12s) y penalizaciones +2 / DNF en modalidades a ciegas (3BLD, 4BLD, 5BLD, MBLD).',
+						'目隠し競技（3BLD / 4BLD / 5BLD / MBLD）中、インスペクション（8秒/12秒）および+2/DNFの音声読み上げをミュートします。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'cstppRecAlerts',
-					ru ? 'Оповещения о рекордах' : 'Record alerts',
-					ru
-						? 'Показывает уведомление при установке нового личного рекорда (PB single / ao5 / ao12 / ao100) и/или побитии мирового рекорда WCA.'
-						: 'Displays a notification when you set a new personal best (PB single / ao5 / ao12 / ao100) and/or beat a WCA World Record.'
+					L('Record alerts', 'Оповещения о рекордах', 'Alertas de récords', '記録更新アラート'),
+					L(
+						'Displays a notification when you set a new personal best (PB single / ao5 / ao12) and/or beat a WCA World Record.',
+						'Показывает уведомление при установке нового личного рекорда (PB single / ao5 / ao12) и/или побитии мирового рекорда WCA.',
+						'Muestra una notificación cuando logras un nuevo récord personal (PB single / ao5 / ao12) y/o superas un récord mundial WCA.',
+						'自己ベスト（単発 / ao5 / ao12）やWCA世界記録を更新した際に通知を表示します。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'cstppRecSound',
-					ru ? 'Звук при рекорде' : 'Record alert sound',
-					ru
-						? 'Выбирает звуковое сопровождение при установке рекорда: без звука, короткий сигнал (Chime) или голосовое объявление.'
-						: 'Selects audio feedback when a record is set: muted, short chime, or spoken announcement via Speech API.'
+					L('Record alert sound', 'Звук при рекорде', 'Sonido de alerta de récord', '記録更新サウンド'),
+					L(
+						'Selects audio feedback when a record is set: muted, short chime, or spoken announcement via Speech API.',
+						'Выбирает звуковое сопровождение при установке рекорда: без звука, короткий сигнал (Chime) или голосовое объявление.',
+						'Elige el sonido al lograr un récord: silencio, tono corto (Chime) o anuncio por voz (Speech API).',
+						'記録更新時の音声フィードバックを選択します（無音、短いチャイム、または音声読み上げ）。'
+					)
 				);
 			}
 			kernel.regProp(
 				'tools',
 				'cstppMultiImg',
 				0,
-				ru ? 'Галерея превью для MBLD / Relay' : 'Multi-puzzle scramble gallery (MBLD / Relay)',
+				L('Multi-puzzle scramble gallery (MBLD / Relay)', 'Галерея превью для MBLD / Relay', 'Galería de mezclas (MBLD / Relay)', 'マルチパズル画像ギャラリー（MBLD / リレー）'),
 				[true],
 				1
 			);
@@ -595,11 +635,16 @@
 				'timer',
 				'cstppMbldStop',
 				1,
-				ru ? 'MBLD: автостоп таймера' : 'MBLD: auto-stop timer',
+				L('MBLD: auto-stop timer', 'MBLD: автостоп таймера', 'MBLD: detención automática', 'MBLD: タイマー自動停止'),
 				[
 					'60',
 					['off', '60', 'wca'],
-					ru ? ['Выкл', '1 час (60 мин)', 'WCA (10 мин/куб, макс 60)'] : ['Off', '1 hour (60 min)', 'WCA (10 min/cube, max 60)']
+					L(
+						['Off', '1 hour (60 min)', 'WCA (10 min/cube, max 60)'],
+						['Выкл', '1 час (60 мин)', 'WCA (10 мин/куб, макс 60)'],
+						['Desactivado', '1 hora (60 min)', 'WCA (10 min/cubo, máx. 60)'],
+						['オフ', '1時間 (60分)', 'WCA (10分/個、最大60分)']
+					)
 				],
 				1
 			);
@@ -607,11 +652,16 @@
 				'timer',
 				'cstppMbldAlerts',
 				1,
-				ru ? 'MBLD: звуковые оповещения' : 'MBLD: sound alerts',
+				L('MBLD: sound alerts', 'MBLD: звуковые оповещения', 'MBLD: alertas de sonido', 'MBLD: サウンド通知'),
 				[
 					'50_55_59',
 					['off', '50_55_59', '10m', '5m'],
-					ru ? ['Выкл', 'За 10 / 5 / 1 мин до конца', 'Каждые 10 мин', 'Каждые 5 мин'] : ['Off', '10 / 5 / 1 min remaining', 'Every 10 min', 'Every 5 min']
+					L(
+						['Off', '10 / 5 / 1 min remaining', 'Every 10 min', 'Every 5 min'],
+						['Выкл', 'За 10 / 5 / 1 мин до конца', 'Каждые 10 мин', 'Каждые 5 мин'],
+						['Desactivado', '10 / 5 / 1 min restantes', 'Cada 10 min', 'Cada 5 min'],
+						['オフ', '残り 10 / 5 / 1 分', '10分ごと', '5分ごと']
+					)
 				],
 				1
 			);
@@ -619,7 +669,7 @@
 				'timer',
 				'cstppBldSilent',
 				0,
-				ru ? 'Тихий режим BLD (без озвучки +2 / DNF)' : 'Silent BLD mode (mute voice alerts)',
+				L('Silent BLD mode (mute voice alerts)', 'Тихий режим BLD (без озвучки +2 / DNF)', 'Modo BLD silencioso (silenciar voz)', 'BLD サイレントモード（音声通知ミュート）'),
 				[true],
 				1
 			);
@@ -627,11 +677,16 @@
 				'timer',
 				'cstppRecAlerts',
 				1,
-				ru ? 'Оповещения о рекордах (PB / WR)' : 'Record alerts (PB / WCA WR)',
+				L('Record alerts (PB / WCA WR)', 'Оповещения о рекордах (PB / WR)', 'Alertas de récords (PB / WCA WR)', '記録更新アラート（PB / WCA WR）'),
 				[
 					'pb_wca',
 					['off', 'pb', 'pb_wca'],
-					ru ? ['Выкл', 'Только PB', 'PB + WCA WR'] : ['Off', 'PB only', 'PB + WCA WR']
+					L(
+						['Off', 'PB only', 'PB + WCA WR'],
+						['Выкл', 'Только PB', 'PB + WCA WR'],
+						['Desactivado', 'Solo PB', 'PB + WCA WR'],
+						['オフ', 'PBのみ', 'PB + WCA WR']
+					)
 				],
 				1
 			);
@@ -639,11 +694,16 @@
 				'timer',
 				'cstppRecSound',
 				1,
-				ru ? 'Звук при рекорде' : 'Record alert sound',
+				L('Record alert sound', 'Звук при рекорде', 'Sonido de alerta de récord', '記録更新サウンド'),
 				[
 					'chime',
 					['off', 'chime', 'voice'],
-					ru ? ['Без звука', 'Сигнал (Chime)', 'Голос (Speech API)'] : ['Mute', 'Chime', 'Voice (Speech API)']
+					L(
+						['Mute', 'Chime', 'Voice (Speech API)'],
+						['Без звука', 'Сигнал (Chime)', 'Голос (Speech API)'],
+						['Silencio', 'Tono (Chime)', 'Voz (Speech API)'],
+						['ミュート', 'チャイム', '音声 (Speech API)']
+					)
 				],
 				1
 			);
@@ -970,7 +1030,7 @@
 
 		// Auto-tag skips, X-Cross / XX-Cross / XXX-Cross / F2L Skip, and Optimal Cross into solve comments
 		// Strictly skipped on partial-stage trainers (Cross/X-Cross/F2L/OLL/PLL/ZBLL/CMLL drills) so they never get fake LL Skip tags!
-		var PARTIAL_TRAINER_RE = /^(?:crossprac|xcrossprac|f2lprac|weakalg|algdrill|oll|pll|zbll|cmll|coll|cll|eols|wvls|zbls|f2l|lsll2|ll|2gll|333lse|333edges|333corners|333cmll|ell|ble|cls|vls|ttll|sbrx)$/i;
+		var PARTIAL_TRAINER_RE = /^(?:crossprac|xcrossprac|xxcrossprac|f2lprac|eolineprac|eocrossprac|zzf2lprac|fbprac|f2bprac|sbprac|daisyprac|flayerprac|oll|pll|zbll|cmll|coll|cll|eols|wvls|zbls|f2l|lsll2|ll|2gll|333lse|333edges|333corners|333cmll|ell|ble|cls|vls|ttll|sbrx)$/i;
 		function tryAutoTagLatestSolve(expectedScr) {
 			try {
 				if (!kernel.getProp('cstppAutoTag', true)) return false;

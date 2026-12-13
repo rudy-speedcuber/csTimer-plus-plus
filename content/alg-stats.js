@@ -71,16 +71,25 @@
 		return false;
 	}
 
+	var KNOWN_TOOL_IDS = {
+		image: 1, trend: 1, stats: 1, distribution: 1, scrgen: 1,
+		confirm: 1, cross: 1, eoline: 1, roux1: 1, giiker: 1,
+		metronome: 1, stackmat: 1, cstpp_algstat: 1
+	};
+
 	function isToolsMenuData(data) {
-		if (!Array.isArray(data) || data.length < 2) return false;
-		var hasImage = false;
-		var hasAlgOrTrend = false;
+		if (!Array.isArray(data) || data.length === 0) return false;
+		// Check if already tracked as a tools menu data array
+		for (var m = 0; m < toolMenuInstances.length; m++) {
+			if (toolMenuInstances[m] && toolMenuInstances[m].data === data) return true;
+		}
+		var hits = 0;
 		for (var i = 0; i < data.length; i++) {
 			var v = data[i] && data[i][1];
-			if (v === 'image') hasImage = true;
-			if (v === 'trend' || v === TOOL_ID) hasAlgOrTrend = true;
+			if (typeof v === 'string' && KNOWN_TOOL_IDS[v]) hits++;
+			else if (Array.isArray(v) && isSolversGroup(data[i])) hits++;
 		}
-		return hasImage && hasAlgOrTrend;
+		return hits >= 2;
 	}
 
 	function isValueAllowedInTools(data, val) {
@@ -385,8 +394,23 @@
 			}
 		}
 
+		var L = CSTPP.L || function (en) { return en; };
+
 		function openToolsManagerDialog() {
-			var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			// Fallback catalog hydration if opened before toolreset ran
+			if (!allToolsCatalog.length) {
+				if (toolMenuInstances.length && toolMenuInstances[0] && Array.isArray(toolMenuInstances[0].data)) {
+					captureFullCatalog(toolMenuInstances[0].data);
+				} else if (typeof document !== 'undefined' && document.querySelector) {
+					var selFb = document.querySelector('#toolsDiv select');
+					if (selFb && selFb.options) {
+						for (var fi = 0; fi < selFb.options.length; fi++) {
+							var optFb = selFb.options[fi];
+							if (optFb && optFb.value) allToolsCatalog.push([optFb.textContent || optFb.value, optFb.value]);
+						}
+					}
+				}
+			}
 			var box = document.createElement('div');
 			box.className = 'cstpp-tools-mgr';
 
@@ -394,10 +418,10 @@
 			bar.className = 'cstpp-tools-mgr-bar';
 			var btnAll = document.createElement('button');
 			btnAll.type = 'button';
-			btnAll.textContent = isRu ? 'Включить все' : 'Enable all';
+			btnAll.textContent = L('Enable all', 'Включить все', 'Activar todas', 'すべて有効');
 			var btnMin = document.createElement('button');
 			btnMin.type = 'button';
-			btnMin.textContent = isRu ? 'Минимум (4)' : 'Minimal (4)';
+			btnMin.textContent = L('Minimal (4)', 'Минимум (4)', 'Mínimo (4)', '最小限 (4)');
 			bar.appendChild(btnAll);
 			bar.appendChild(btnMin);
 			box.appendChild(bar);
@@ -462,7 +486,7 @@
 
 			if (typeof kernel !== 'undefined' && typeof kernel.showDialog === 'function') {
 				var $c = (typeof $ === 'function') ? $(box) : box;
-				kernel.showDialog([$c, onOk, $.noop], 'cstpp_tools_mgr', isRu ? 'Инструменты csTimer++' : 'Manage Tools');
+				kernel.showDialog([$c, onOk, $.noop, $.noop], 'cstpp_tools_mgr', L('Manage Tools', 'Инструменты csTimer++', 'Gestionar herramientas', 'ツール管理'));
 			}
 		}
 
@@ -477,14 +501,13 @@
 			);
 			var anchorRow = anchor && anchor.closest ? anchor.closest('tr') : null;
 			if (!anchorRow || !anchorRow.parentNode) return;
-			var isRu = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
 			var tr = document.createElement('tr');
 			tr.className = 'cstpp-tools-opt-row';
 			var td1 = document.createElement('td');
 			td1.colSpan = 2;
 			var btn = document.createElement('input');
 			btn.type = 'button';
-			btn.value = isRu ? 'Включить / выключить инструменты…' : 'Enable / disable tools…';
+			btn.value = L('Enable / disable tools…', 'Включить / выключить инструменты…', 'Activar / desactivar herramientas…', 'ツールの有効/無効を設定…');
 			btn.addEventListener('click', openToolsManagerDialog);
 			td1.appendChild(btn);
 			var helpSpan = document.createElement('span');
@@ -506,13 +529,15 @@
 		}
 
 		if (CSTPP.registerOptionHelp) {
-			var isRuT = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
 			CSTPP.registerOptionHelp(
 				'cstppToolsManage',
-				isRuT ? 'Управление инструментами' : 'Manage Tools',
-				isRuT
-					? 'Позволяет включать и выключать отдельные инструменты в выпадающем меню Tools. По умолчанию включены все инструменты.'
-					: 'Enables or disables individual tools in csTimer\'s Tools dropdown menu. All tools are enabled by default.'
+				L('Manage Tools', 'Управление инструментами', 'Gestionar herramientas', 'ツール管理'),
+				L(
+					'Enables or disables individual tools in csTimer\'s Tools dropdown menu. All tools are enabled by default.',
+					'Позволяет включать и выключать отдельные инструменты в выпадающем меню Tools. По умолчанию включены все инструменты.',
+					'Activa o desactiva herramientas individuales en el menú desplegable Tools de csTimer. Todas están activadas por defecto.',
+					'csTimerのツール選択メニューに表示するツールを個別に有効/無効にします。初期状態ではすべて有効です。'
+				)
 			);
 		}
 		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
@@ -546,7 +571,7 @@
 			['CMLL', 'CMLL'],
 			['COLL', 'COLL'],
 			['ZBLL', 'ZBLL'],
-			['STEPS', 'Steps (STM)']
+			['STEPS', L('Steps (STM)', 'Этапы (STM)', 'Pasos (STM)', 'ステップ (STM)')]
 		].forEach(function (pair) {
 			var opt = document.createElement('option');
 			opt.value = pair[0];
@@ -557,7 +582,7 @@
 		var rangeSel = document.createElement('select');
 		rangeSel.className = 'cstpp-algstat-sel';
 		[
-			['0', 'All'],
+			['0', L('All', 'Все', 'Todas', 'すべて')],
 			['100', '100'],
 			['50', '50'],
 			['25', '25'],
@@ -605,15 +630,25 @@
 
 			if (mode === 'STEPS') {
 				var stRes = aggregateMethodSteps(activeMethod, limit);
-				summarySpan.textContent = activeMethod.toUpperCase() + ' · ' + stRes.valid + ' solves';
+				summarySpan.textContent = activeMethod.toUpperCase() + ' · ' + stRes.valid + L(' solves', ' сб.', ' resol.', ' ソルブ');
 
 				var thS = document.createElement('tr');
-				thS.innerHTML = '<th>Step</th><th>Insp</th><th>Exec</th><th>STM</th><th>TPS</th><th>Flu%</th>';
+				thS.innerHTML = L(
+					'<th>Step</th><th>Insp</th><th>Exec</th><th>STM</th><th>TPS</th><th>Flu%</th>',
+					'<th>Этап</th><th>Реког</th><th>Экзек</th><th>STM</th><th>TPS</th><th>Flu%</th>',
+					'<th>Paso</th><th>Recog</th><th>Ejec</th><th>STM</th><th>TPS</th><th>Flu%</th>',
+					'<th>ステップ</th><th>判断</th><th>実行</th><th>STM</th><th>TPS</th><th>Flu%</th>'
+				);
 				tbl.appendChild(thS);
 
 				if (!stRes.valid) {
 					var trEmptyS = document.createElement('tr');
-					trEmptyS.innerHTML = '<td colspan="6" class="cstpp-algstat-empty">No 3x3 SmartCube/VCube solves yet</td>';
+					trEmptyS.innerHTML = '<td colspan="6" class="cstpp-algstat-empty">' + L(
+						'No 3x3 SmartCube/VCube solves yet',
+						'Пока нет 3x3 сборок SmartCube/VCube',
+						'Aún no hay resoluciones 3x3 de SmartCube/VCube',
+						'3x3スマートキューブ/VCubeのソルブがまだありません'
+					) + '</td>';
 					tbl.appendChild(trEmptyS);
 					return;
 				}
@@ -647,14 +682,14 @@
 					var trTot = document.createElement('tr');
 					trTot.className = 'cstpp-algstat-total';
 					trTot.innerHTML =
-						'<td class="click">Total</td>' +
+						'<td class="click">' + L('Total', 'Итого', 'Total', '合計') + '</td>' +
 						'<td>' + fmtSec(stRes.total.avgInsp) + '</td>' +
 						'<td>' + fmtSec(stRes.total.avgExec) + '</td>' +
 						'<td>' + stRes.total.avgStm.toFixed(1) + '</td>' +
 						'<td>' + stRes.total.avgTps.toFixed(2) + '</td>' +
 						'<td>' + Math.round(stRes.total.avgFlu) + '%</td>';
 					if (stRes.latestSolveIdx >= 0) {
-						trTot.title = 'Open latest solve in CubeDB';
+						trTot.title = L('Open latest solve in CubeDB', 'Открыть последнюю сборку в CubeDB', 'Abrir última resolución en CubeDB', '最新のソルブをCubeDBで開く');
 						trTot.addEventListener('click', function () { openSolveInCubeDb(stRes.latestSolveIdx); });
 					}
 					tgtS.appendChild(trTot);
@@ -665,14 +700,14 @@
 
 			// LL Case Statistics (OLL / PLL / CMLL / COLL / ZBLL)
 			var res = aggregateLlStats(mode, limit);
-			summarySpan.textContent = res.rows.length + ' cases · ' + res.scanned + ' solves';
+			summarySpan.textContent = res.rows.length + L(' cases · ', ' кейс. · ', ' casos · ', ' ケース · ') + res.scanned + L(' solves', ' сб.', ' resol.', ' ソルブ');
 
 			var cols = [
-				{ key: 'name', lbl: 'Case' },
+				{ key: 'name', lbl: L('Case', 'Кейс', 'Caso', 'ケース') },
 				{ key: 'count', lbl: 'N' },
-				{ key: 'avgInsp', lbl: 'Insp' },
-				{ key: 'avgExec', lbl: 'Exec' },
-				{ key: 'avgTotal', lbl: 'Total' },
+				{ key: 'avgInsp', lbl: L('Insp', 'Реког', 'Recog', '判断') },
+				{ key: 'avgExec', lbl: L('Exec', 'Экзек', 'Ejec', '実行') },
+				{ key: 'avgTotal', lbl: L('Total', 'Всего', 'Total', '合計') },
 				{ key: 'avgStm', lbl: 'STM' },
 				{ key: 'avgTps', lbl: 'TPS' },
 				{ key: 'avgFlu', lbl: 'Flu%' }
@@ -692,7 +727,12 @@
 
 			if (!res.rows.length) {
 				var trEmpty = document.createElement('tr');
-				trEmpty.innerHTML = '<td colspan="9" class="cstpp-algstat-empty">No ' + mode + ' cases recorded in this session yet</td>';
+				trEmpty.innerHTML = '<td colspan="9" class="cstpp-algstat-empty">' + L(
+					'No ' + mode + ' cases recorded in this session yet',
+					'В этой сессии пока нет кейсов ' + mode,
+					'Aún no hay casos de ' + mode + ' en esta sesión',
+					'このセッションにはまだ ' + mode + ' の記録がありません'
+				) + '</td>';
 				tbl.appendChild(trEmpty);
 				return;
 			}
@@ -723,7 +763,12 @@
 				var tr1 = document.createElement('tr');
 				tr1.className = 'cstpp-algstat-row click';
 				tr1.setAttribute('data-sidx', String(item.sampleSolveIdx));
-				tr1.title = 'Click to open slowest ' + item.name + ' solve in CubeDB';
+				tr1.title = L(
+					'Click to open slowest ' + item.name + ' solve in CubeDB',
+					'Открыть самую медленную сборку ' + item.name + ' в CubeDB',
+					'Abrir la resolución más lenta de ' + item.name + ' en CubeDB',
+					'最遅の ' + item.name + ' ソルブをCubeDBで開く'
+				);
 
 				var tdName = document.createElement('td');
 				tdName.rowSpan = 2;
@@ -792,18 +837,52 @@
 		function execFunc(fdiv, signal) {
 			isEnabled = (fdiv !== undefined && fdiv !== null);
 			if (!isEnabled) return;
-			if (signal && /^scr/.test(String(signal))) return;
-			if (typeof fdiv.empty === 'function') {
-				fdiv.empty().append(wrap);
-			} else if (fdiv.appendChild) {
-				fdiv.innerHTML = '';
-				fdiv.appendChild(wrap);
+			var fdivEl = (fdiv && fdiv[0]) ? fdiv[0] : fdiv;
+			var alreadyMounted = !!(fdivEl && wrap.parentNode === fdivEl);
+			if (signal && /^scr/.test(String(signal)) && alreadyMounted && tbl.childNodes.length > 0) return;
+			if (!alreadyMounted) {
+				if (typeof fdiv.empty === 'function') {
+					fdiv.empty().append(wrap);
+				} else if (fdiv.appendChild) {
+					fdiv.innerHTML = '';
+					fdiv.appendChild(wrap);
+				}
 			}
-			render();
+			try {
+				render();
+			} catch (err) {
+				console.error('[csTimer++] Algorithm Statistics render error:', err);
+			}
 		}
 
 		// Register tool -> triggers tools.js delayExec('toolreset') which invokes TwoLvMenu.reset
 		tools.regTool(TOOL_ID, TOOL_NAME, execFunc);
+
+		// Hydrate immediately if Algorithm Statistics was already saved in toolsfunc across reload
+		// (TwoLvMenu.reset calls loadVal with callback disabled, leaving fdiv empty until manually switched!)
+		setTimeout(function () {
+			try {
+				if (typeof kernel === 'undefined' || !kernel.getProp) return;
+				var rawFuncs = kernel.getProp('toolsfunc', '');
+				var arr = (typeof rawFuncs === 'string' && rawFuncs.charAt(0) === '[') ? JSON.parse(rawFuncs) : [];
+				var nTools = Math.max(1, ~~kernel.getProp('NTools', 1));
+				var toolsDivEl = document.getElementById && document.getElementById('toolsDiv');
+				if (!toolsDivEl) return;
+				var slotDivs = [];
+				for (var ci = 0; ci < toolsDivEl.children.length; ci++) {
+					var ch = toolsDivEl.children[ci];
+					if (ch && ch.tagName === 'DIV') slotDivs.push(ch);
+				}
+				for (var si = 0; si < nTools && si < arr.length && si < slotDivs.length; si++) {
+					if (arr[si] === TOOL_ID) {
+						var slotFdiv = slotDivs[si].firstElementChild;
+						if (slotFdiv && !slotFdiv.querySelector('.cstpp-algstat')) {
+							execFunc(typeof $ === 'function' ? $(slotFdiv) : slotFdiv, 'init');
+						}
+					}
+				}
+			} catch (e) {}
+		}, 80);
 
 		if (typeof stats !== 'undefined' && typeof stats.regUtil === 'function') {
 			stats.regUtil(TOOL_ID, function () { if (isEnabled) render(); });

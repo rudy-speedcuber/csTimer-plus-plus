@@ -44,6 +44,11 @@
 		return 1 - inv * inv * inv;
 	}
 
+	function easeInOutCubic(t) {
+		var x = t < 0 ? 0 : (t > 1 ? 1 : t);
+		return x < 0.5 ? (4 * x * x * x) : (1 - Math.pow(-2 * x + 2, 3) / 2);
+	}
+
 	function getSliceCoreRotation(moveA, moveB) {
 		var key = moveA + '|' + moveB;
 		switch (key) {
@@ -248,8 +253,9 @@
 		var gyroBiasRefTs = 0;
 		var cardinalYawSamples = [];
 		var gyroHistory = [];
-		var pendingSliceTimer = null;
-		var pendingWideTimer = null;
+		var pendingCoreComp = null;
+		var sliceBurst = null;
+		var previewState = null;
 		var playbackQuatActive = false;
 		var reconPlaybackMode = false;
 		var reconSpeedMult = 1;
@@ -289,6 +295,10 @@
 		canvas.addEventListener('dblclick', function (e) {
 			e.stopPropagation();
 			that.resetGyro();
+		});
+		canvas.addEventListener('webglcontextlost', function (e) {
+			that._contextLost = true;
+			if (e && e.preventDefault) e.preventDefault();
 		});
 
 		function disposeCubeMeshes() {
@@ -493,7 +503,65 @@
 			if (!silent) fireMoveEvent(am.move, 2, am.ts);
 		}
 
+		function clearMovePreview() {
+			if (!previewState) return;
+			var ps = previewState;
+			previewState = null;
+			activePivot.quaternion.identity();
+			activePivot.updateMatrixWorld(true);
+			for (var i = 0; i < ps.pieces.length; i++) {
+				cubeGroup.attach(ps.pieces[i]);
+				snapCubieTransform(ps.pieces[i]);
+			}
+			activePivot.quaternion.identity();
+		}
+
+		this.clearMovePreview = clearMovePreview;
+
+		/**
+		 * Deterministically pose a single move/rotation at fractional progress (0..1) without committing it.
+		 * Used by the offline GIF exporter to animate smooth face turns, slices, wide moves, and x/y/z rotations.
+		 */
+		this.setMovePreview = function (move, frac) {
+			if (that._disposed) return false;
+			if (!move || !(frac > 0)) {
+				clearMovePreview();
+				return false;
+			}
+			if (activeMove) finishActiveMove(false);
+			var axisArr = FACE_ROT_AXIS[move[2]];
+			if (!axisArr) {
+				clearMovePreview();
+				return false;
+			}
+			var sameMove = !!(previewState &&
+				previewState.move[0] === move[0] &&
+				previewState.move[1] === move[1] &&
+				previewState.move[2] === move[2] &&
+				previewState.move[3] === move[3]);
+			if (!sameMove) {
+				clearMovePreview();
+				var pieces = getPiecesForMove(move);
+				activePivot.quaternion.identity();
+				activePivot.updateMatrixWorld(true);
+				for (var i = 0; i < pieces.length; i++) activePivot.attach(pieces[i]);
+				_activeAxisVec.set(axisArr[0], axisArr[1], axisArr[2]);
+				previewState = {
+					move: move,
+					pieces: pieces,
+					axisVec: _activeAxisVec.clone(),
+					targetAngle: move[3] * (Math.PI / 2)
+				};
+			}
+			var clamped = frac >= 1 ? 1 : frac;
+			activePivot.quaternion.setFromAxisAngle(previewState.axisVec, previewState.targetAngle * easeInOutCubic(clamped));
+			activePivot.updateMatrixWorld(true);
+			renderOnce();
+			return true;
+		};
+
 		function applyMoveImmediate(move, ts) {
+			if (previewState) clearMovePreview();
 			var axisArr = FACE_ROT_AXIS[move[2]];
 			if (!axisArr) { fireMoveEvent(move, 2, ts); return; }
 			var pieces = getPiecesForMove(move);
@@ -555,23 +623,61 @@
 		}
 
 		/**
-		 * Apply ONLY the pure World-Y (horizontal yaw) component of a verified slice/wide drift error.
-		 * Strictly requires low tilt error (< ~7°) AND small yaw error (< ~7°) so normal regrips,
-		 * pauses, or table drops can NEVER inject fake yaw drift into gyroDriftFixTarget!
+		 * Find the most recent steady (low-angular-velocity) display pose BEFORE a fast slice/wide flick.
+		 * Because the cube core starts rotating 35–75ms before the hall-sensor encoder triggers the BLE packet,
+		 * scanning back for a quiet sample in [ts - 180ms, ts - 45ms] avoids capturing a mid-flight quaternion!
 		 */
-		function applyYawOnlyDriftFix(qExpected, qAfter, maxTotalErr) {
-			var errAngle = qAfter.angleTo(qExpected);
-			if (errAngle <= 0.018 || errAngle >= (maxTotalErr || 0.18)) return false;
+		function getStableQuatBefore(ts) {
+			var hi = ts - 45;
+			var lo = ts - 185;
+			for (var i = gyroHistory.length - 1; i >= 1; i--) {
+				var cur = gyroHistory[i];
+				if (cur.ts > hi) continue;
+				if (cur.ts < lo) break;
+				var prev = gyroHistory[i - 1];
+				if (cur.qDisp.angleTo(prev.qDisp) < 0.08) {
+					return cur.qDisp.clone();
+				}
+			}
+			return getHistoryQuatBefore(ts, 80);
+		}
+
+		/**
+		 * Returns true if the physical encoder face `moveStr` (e.g. 'U', 'F', 'D', 'B')
+		 * currently faces World UP (+Y) or World DOWN (-Y) given the cube's live orientation.
+		 * Crucial for <M, U> spam (Roux LSE): after M', physical 'F' is on top (World +Y);
+		 * after M2, 'D' is on top; after 3x M', 'B' is on top!
+		 */
+		function isWorldUpDownMove(moveStr) {
+			var f0 = moveStr ? moveStr.charAt(0) : '';
+			var nArr = FACE_NORMALS[f0];
+			if (!nArr) return false;
+			if (!gyroActive || !gyroHasRaw || !gyroHasBasis) {
+				return f0 === 'U' || f0 === 'D';
+			}
+			var qNow = writeDisplayFromRaw(gyroRawLast, gyroDriftFixTarget, _tmpQ1);
+			_tmpV1.set(nArr[0], nArr[1], nArr[2]).applyQuaternion(qNow);
+			return Math.abs(_tmpV1.y) > 0.70;
+		}
+
+		/**
+		 * Apply ONLY the pure World-Y (horizontal yaw) component of a verified slice/wide drift error.
+		 * Handles high-speed MEMS saturation spikes while rejecting real wrist regrips
+		 * via tilt agreement (< ~19.5° residual tilt error).
+		 */
+		function applyYawOnlyDriftFix(qExpected, qAfter, maxYawErr, gain) {
 			var qCorr = _tmpQ4.copy(qExpected).multiply(_tmpQ2.copy(qAfter).invert()).normalize();
 			var twistY = extractWorldYTwist(qCorr, _tmpQ2);
 			var yawErr = 2 * Math.acos(Math.min(1, Math.abs(twistY.w)));
 			var qTiltErr = _tmpQ1.copy(twistY).invert().multiply(qCorr).normalize();
 			var tiltErr = 2 * Math.acos(Math.min(1, Math.abs(qTiltErr.w)));
-			if (tiltErr < 0.12 && yawErr > 0.018 && yawErr < 0.12) {
-				_tmpQ4.copy(_identQ).slerp(twistY, 0.45);
+			var capYaw = maxYawErr || 0.56;
+			if (tiltErr < 0.34 && yawErr > 0.012 && yawErr < capYaw) {
+				_tmpQ4.copy(_identQ).slerp(twistY, gain || 0.85);
 				gyroStationaryLocked = false;
 				gyroDriftFixTarget.premultiply(_tmpQ4).normalize();
 				extractWorldYTwist(gyroDriftFixTarget, gyroDriftFixTarget);
+				cardinalYawSamples.length = 0;
 				writeDisplayFromRaw(gyroRawLast, gyroDriftFix, gyroTargetQuat);
 				ensureLoopRunning();
 				return true;
@@ -579,62 +685,227 @@
 			return false;
 		}
 
+		function clearSliceBurst() {
+			if (sliceBurst && sliceBurst.timer) {
+				clearTimeout(sliceBurst.timer);
+			}
+			sliceBurst = null;
+		}
+
+		function clearPendingCoreComp() {
+			if (pendingCoreComp && pendingCoreComp.timer) {
+				clearTimeout(pendingCoreComp.timer);
+			}
+			pendingCoreComp = null;
+			clearSliceBurst();
+		}
+
+		function evaluateSliceBurst(clearAfter) {
+			var sb = sliceBurst;
+			if (!sb) return false;
+			if (clearAfter) {
+				if (sb.timer) { clearTimeout(sb.timer); sb.timer = null; }
+				sliceBurst = null;
+			}
+			if (!isGyroDriftCompEnabled() || !gyroHasRaw || !gyroHasBasis) return false;
+			var qAfter = writeDisplayFromRaw(gyroRawLast, gyroDriftFixTarget, _tmpQ1);
+			var qExpected = _tmpQ3.copy(sb.qBase).multiply(sb.expectedRot).normalize();
+			// Burst-scaled yaw cap (stays safely below 90° so real intentional y rotations are never cancelled)
+			var capYaw = Math.min(1.15, 0.58 + sb.count * 0.14);
+			var fixed = applyYawOnlyDriftFix(qExpected, qAfter, capYaw, 0.88);
+			// If user performed an intentional ~90° y rotation (> 70° yaw error), retire the burst cleanly
+			if (!fixed) {
+				var qDiff = _tmpQ4.copy(qExpected).multiply(_tmpQ2.copy(qAfter).invert()).normalize();
+				var twY = extractWorldYTwist(qDiff, _tmpQ2);
+				var yErr = 2 * Math.acos(Math.min(1, Math.abs(twY.w)));
+				if (yErr > 1.22) clearSliceBurst();
+			}
+			return fixed;
+		}
+
+		function evaluatePendingCoreComp() {
+			var comp = pendingCoreComp;
+			if (!comp) {
+				if (sliceBurst) return evaluateSliceBurst(true);
+				return false;
+			}
+			if (comp.timer) { clearTimeout(comp.timer); comp.timer = null; }
+			pendingCoreComp = null;
+			if (!isGyroDriftCompEnabled() || !gyroHasRaw || !gyroHasBasis) return false;
+
+			var qAfter = writeDisplayFromRaw(gyroRawLast, gyroDriftFixTarget, _tmpQ1);
+			var qExpected = _tmpQ3.copy(comp.qBefore).multiply(comp.expectedRot).normalize();
+
+			if (!comp.isSlice) {
+				// Confirm physical core actually rotated ~90° in the expected wide-move direction
+				// (rejects normal outer turns where dist < 58°, and rejects unrelated regrips)
+				var distFromBefore = qAfter.angleTo(comp.qBefore);
+				if (distFromBefore < 1.02) return false;
+				if (qAfter.angleTo(qExpected) > 0.58) return false;
+			}
+			var capYaw = comp.isSlice ? Math.min(1.15, 0.58 + comp.count * 0.14) : 0.56;
+			var ok = applyYawOnlyDriftFix(qExpected, qAfter, capYaw, 0.86);
+			if (comp.isSlice && sliceBurst && (Date.now() - sliceBurst.lastSliceTs) >= 520) {
+				clearSliceBurst();
+			}
+			return ok;
+		}
+
 		this.cancelPendingWide = function () {
-			if (pendingWideTimer) { clearTimeout(pendingWideTimer); pendingWideTimer = null; }
+			if (pendingCoreComp && !pendingCoreComp.isSlice) {
+				if (pendingCoreComp.timer) clearTimeout(pendingCoreComp.timer);
+				pendingCoreComp = null;
+			}
 		};
+		this.flushPendingCoreComp = evaluatePendingCoreComp;
 
 		/**
-		 * Layer 1A Drift Compensation: Slice-pair (M/E/S) exact-90° World-Y yaw scale error cancellation.
+		 * Layer 1A Drift Compensation: Burst-aware Slice (M / M2 / E / S) & <M, U> Spam World-Y yaw lock.
+		 * Maintains a continuous pre-burst anchor across rapid M'/U/M'/U2/M' sequences so intervening
+		 * top/bottom-layer turns (even when reported as F/D/B after core pitch!) trigger incremental
+		 * yaw cancellation instead of breaking the chain or letting drift snowball.
 		 */
-		this.compensateSliceDrift = function (sliceInfo, firstMoveTs) {
-			that.cancelPendingWide();
+		this.compensateSliceDrift = function (sliceInfo, firstMoveTs, secondMoveTs) {
 			if (!isGyroDriftCompEnabled() || !gyroActive || !gyroHasBasis || !sliceInfo) return false;
-			var qBefore = getHistoryQuatBefore(firstMoveTs, 40);
-			if (!qBefore) return false;
+			var nowTs = secondMoveTs || firstMoveTs || Date.now();
+			var axKey = sliceInfo.name ? sliceInfo.name.charAt(0) : 'M';
+			_tmpV1.set(sliceInfo.axis[0], sliceInfo.axis[1], sliceInfo.axis[2]);
+			var qStep = new T.Quaternion().setFromAxisAngle(_tmpV1, sliceInfo.angle);
 
-			if (pendingSliceTimer) clearTimeout(pendingSliceTimer);
-			pendingSliceTimer = setTimeout(function () {
-				pendingSliceTimer = null;
-				if (!isGyroDriftCompEnabled() || !gyroHasRaw || !gyroHasBasis) return;
-				var qAfter = writeDisplayFromRaw(gyroRawLast, gyroDriftFixTarget, _tmpQ1);
-				_tmpV1.set(sliceInfo.axis[0], sliceInfo.axis[1], sliceInfo.axis[2]);
-				_tmpQ2.setFromAxisAngle(_tmpV1, sliceInfo.angle);
-				var qExpected = _tmpQ3.copy(qBefore).multiply(_tmpQ2).normalize();
-				applyYawOnlyDriftFix(qExpected, qAfter, 0.18);
-			}, 150);
+			// Cancel any pending non-slice wide candidate started by the 1st half of this slice
+			var upgradedWideQBefore = null;
+			if (pendingCoreComp && !pendingCoreComp.isSlice && Math.abs(pendingCoreComp.startTs - firstMoveTs) <= 130) {
+				upgradedWideQBefore = pendingCoreComp.qBefore;
+				if (pendingCoreComp.timer) clearTimeout(pendingCoreComp.timer);
+				pendingCoreComp = null;
+			} else if (pendingCoreComp && !pendingCoreComp.isSlice) {
+				if ((firstMoveTs - pendingCoreComp.lastMoveTs) >= 85) evaluatePendingCoreComp();
+				else {
+					if (pendingCoreComp.timer) clearTimeout(pendingCoreComp.timer);
+					pendingCoreComp = null;
+				}
+			}
+
+			// Continue active same-axis slice burst (e.g. M' U M' U2 M' or M2 within 620ms)
+			if (sliceBurst && sliceBurst.axisKey === axKey && (firstMoveTs - sliceBurst.lastSliceTs) <= 620) {
+				if (sliceBurst.timer) clearTimeout(sliceBurst.timer);
+				sliceBurst.expectedRot.multiply(qStep).normalize();
+				sliceBurst.lastSliceTs = nowTs;
+				sliceBurst.count++;
+				// Also update pendingCoreComp mirror for flushPendingCoreComp compatibility
+				if (pendingCoreComp && pendingCoreComp.timer) clearTimeout(pendingCoreComp.timer);
+				pendingCoreComp = {
+					qBefore: sliceBurst.qBase,
+					expectedRot: sliceBurst.expectedRot.clone(),
+					startTs: firstMoveTs,
+					lastMoveTs: nowTs,
+					count: sliceBurst.count,
+					isSlice: true,
+					axisKey: axKey,
+					timer: setTimeout(function () { evaluatePendingCoreComp(); }, 110)
+				};
+				sliceBurst.timer = setTimeout(function () { evaluateSliceBurst(true); }, 640);
+				// On rapid back-to-back slices without U (e.g. M2 M2), apply incremental mid-burst yaw check every 2 slices
+				if (sliceBurst.count >= 2 && (sliceBurst.count % 2 === 0)) {
+					evaluateSliceBurst(false);
+				}
+				return true;
+			}
+
+			// Start a fresh slice burst anchored cleanly BEFORE the first slice flick
+			if (sliceBurst) evaluateSliceBurst(true);
+			var qBefore = upgradedWideQBefore || getStableQuatBefore(firstMoveTs);
+			if (!qBefore) return false;
+			sliceBurst = {
+				qBase: qBefore.clone(),
+				expectedRot: qStep.clone(),
+				axisKey: axKey,
+				lastSliceTs: nowTs,
+				count: 1,
+				timer: setTimeout(function () { evaluateSliceBurst(true); }, 640)
+			};
+			if (pendingCoreComp && pendingCoreComp.timer) clearTimeout(pendingCoreComp.timer);
+			pendingCoreComp = {
+				qBefore: sliceBurst.qBase,
+				expectedRot: sliceBurst.expectedRot.clone(),
+				startTs: firstMoveTs,
+				lastMoveTs: nowTs,
+				count: 1,
+				isSlice: true,
+				axisKey: axKey,
+				timer: setTimeout(function () { evaluatePendingCoreComp(); }, 110)
+			};
 			return true;
 		};
 
 		/**
 		 * Layer 1B Drift Compensation: Wide-move (Rw/Lw/Fw/Bw) exact-90° World-Y yaw error cancellation.
-		 * Deliberately skips U/D moves so normal U + y / D + y' regrips can NEVER corrupt yaw heading!
+		 * - Uses World-UP/DOWN normal check (`isWorldUpDownMove`) instead of static U/D letters so
+		 *   top-layer U flicks after M'/M2 (reported by encoder as F/D/B!) NEVER trigger false Bw wide
+		 *   compensation and instead perform immediate mid-burst yaw cancellation!
 		 */
 		this.compensateWideDrift = function (moveStr, moveTs) {
-			that.cancelPendingWide();
 			if (!isGyroDriftCompEnabled() || !gyroActive || !gyroHasBasis) return false;
 			var f0 = moveStr ? moveStr.charAt(0) : '';
-			if (f0 === 'U' || f0 === 'D') return false;
+
+			// World-UP/DOWN turn (e.g. U before M', F after M', D after M2, B after 3xM'):
+			// NEVER treat as wide move; if an M/S slice burst is active, this is the ideal quiet moment
+			// between slices to immediately absorb the just-finished slice's yaw drift!
+			if (isWorldUpDownMove(moveStr)) {
+				if (sliceBurst && (sliceBurst.axisKey === 'M' || sliceBurst.axisKey === 'S') &&
+					(moveTs - sliceBurst.lastSliceTs) <= 620) {
+					if ((moveTs - sliceBurst.lastSliceTs) >= 35) {
+						evaluateSliceBurst(false);
+					}
+					if (sliceBurst && sliceBurst.timer) clearTimeout(sliceBurst.timer);
+					if (sliceBurst) {
+						sliceBurst.timer = setTimeout(function () { evaluateSliceBurst(true); }, 640);
+					}
+				}
+				return false;
+			}
+
+			// If we're in the middle of an M/S slice burst and an R/L (or F/B) move arrives,
+			// it is very likely the 1st half of the next M (or S) slice — do NOT flush the pending slice mid-flight!
+			if (sliceBurst && (moveTs - sliceBurst.lastSliceTs) <= 620) {
+				var isBurstSliceFace = (sliceBurst.axisKey === 'M' && (f0 === 'R' || f0 === 'L')) ||
+					(sliceBurst.axisKey === 'S' && (f0 === 'F' || f0 === 'B'));
+				if (isBurstSliceFace) {
+					return false;
+				}
+			}
+
 			var wideInfo = getWideCoreRotation(moveStr);
 			if (!wideInfo) return false;
-			var qBefore = getHistoryQuatBefore(moveTs, 40);
-			if (!qBefore) return false;
 
-			pendingWideTimer = setTimeout(function () {
-				pendingWideTimer = null;
-				if (!isGyroDriftCompEnabled() || !gyroHasRaw || !gyroHasBasis) return;
-				var qAfter = writeDisplayFromRaw(gyroRawLast, gyroDriftFixTarget, _tmpQ1);
-				var distFromBefore = qAfter.angleTo(qBefore);
-				if (distFromBefore < 1.10) return; // < ~63° => normal outer turn, not a 90° wide move
-				_tmpV1.set(wideInfo.axis[0], wideInfo.axis[1], wideInfo.axis[2]);
-				_tmpQ2.setFromAxisAngle(_tmpV1, wideInfo.angle);
-				var qExpected = _tmpQ3.copy(qBefore).multiply(_tmpQ2).normalize();
-				applyYawOnlyDriftFix(qExpected, qAfter, 0.18);
-			}, 165);
+			// If a previous wide/slice has already settled (>= 85ms), evaluate it BEFORE starting a new one!
+			if (pendingCoreComp) {
+				if ((moveTs - pendingCoreComp.lastMoveTs) >= 85) {
+					evaluatePendingCoreComp();
+				} else {
+					return false;
+				}
+			}
+
+			var qBefore = getStableQuatBefore(moveTs);
+			if (!qBefore) return false;
+			_tmpV1.set(wideInfo.axis[0], wideInfo.axis[1], wideInfo.axis[2]);
+			var qStep = new T.Quaternion().setFromAxisAngle(_tmpV1, wideInfo.angle);
+			pendingCoreComp = {
+				qBefore: qBefore,
+				expectedRot: qStep,
+				startTs: moveTs,
+				lastMoveTs: moveTs,
+				count: 1,
+				isSlice: false,
+				timer: setTimeout(evaluatePendingCoreComp, 130)
+			};
 			return true;
 		};
 
 		/**
-		 * Layer 3 Drift Compensation: Cardinal-Yaw Anchor during active upright turning.
+		 * Layer 3 Drift Compensation: Fast Cardinal-Yaw Anchor during active upright turning.
+		 * Rapidly absorbs any residual yaw drift (up to ~42°) within 3 upright turns (< 0.5s).
 		 */
 		this.sampleActiveMoveHeading = function () {
 			if (!isGyroDriftCompEnabled() || !gyroActive || !gyroHasBasis || gyroStationaryLocked) return false;
@@ -651,12 +922,12 @@
 			var qTilt = _tmpQ4.copy(errYaw).invert().multiply(qErr).normalize();
 			var tiltErr = 2 * Math.acos(Math.min(1, Math.abs(qTilt.w)));
 
-			// Only sample clean upright turns (allows ~25° natural wrist pitch toward solver's eyes, well clear of 45° flip boundary)
-			if (tiltErr > 0.50 || Math.abs(signedYawErr) > 0.58) return false;
+			// Only sample clean upright turns (allows ~28° natural wrist pitch, safely below 45° midpoint)
+			if (tiltErr > 0.52 || Math.abs(signedYawErr) > 0.74) return false;
 
 			cardinalYawSamples.push(signedYawErr);
-			if (cardinalYawSamples.length > 12) cardinalYawSamples.shift();
-			if (cardinalYawSamples.length < 10) return false;
+			if (cardinalYawSamples.length > 5) cardinalYawSamples.shift();
+			if (cardinalYawSamples.length < 3) return false;
 
 			var sum = 0;
 			for (var i = 0; i < cardinalYawSamples.length; i++) sum += cardinalYawSamples[i];
@@ -667,8 +938,8 @@
 				varSum += d * d;
 			}
 			var std = Math.sqrt(varSum / cardinalYawSamples.length);
-			if (std < 0.14 && Math.abs(mean) > 0.065) {
-				var corrAngle = -Math.max(-0.09, Math.min(0.09, mean * 0.42));
+			if (std < 0.17 && Math.abs(mean) > 0.04) {
+				var corrAngle = -Math.max(-0.34, Math.min(0.34, mean * 0.72));
 				_tmpQ4.setFromAxisAngle(_upAxis, corrAngle);
 				gyroDriftFixTarget.premultiply(_tmpQ4).normalize();
 				extractWorldYTwist(gyroDriftFixTarget, gyroDriftFixTarget);
@@ -681,8 +952,7 @@
 
 		this.getGyroYawBiasRate = function () { return gyroYawBiasRate; };
 		this.resetDriftComp = function () {
-			if (pendingSliceTimer) { clearTimeout(pendingSliceTimer); pendingSliceTimer = null; }
-			if (pendingWideTimer) { clearTimeout(pendingWideTimer); pendingWideTimer = null; }
+			clearPendingCoreComp();
 			gyroDriftFix.identity();
 			gyroDriftFixTarget.identity();
 			gyroYawBiasRate = 0;
@@ -804,7 +1074,7 @@
 					rootGroup.quaternion.copy(gyroLockedDisp);
 				} else {
 					if (gyroDriftFix.angleTo(gyroDriftFixTarget) > 0.0008) {
-						gyroDriftFix.slerp(gyroDriftFixTarget, 1 - Math.pow(0.86, dt / 16.67));
+						gyroDriftFix.slerp(gyroDriftFixTarget, 1 - Math.pow(0.72, dt / 16.67));
 						needsMore = true;
 					} else {
 						gyroDriftFix.copy(gyroDriftFixTarget);
@@ -937,6 +1207,7 @@
 		this.applyMoves = function (moves, ts) {
 			if (!moves || !moves.length) return;
 			var timestamp = ts || Date.now();
+			if (previewState) clearMovePreview();
 			if (activeMove) finishActiveMove(false);
 			while (moveQueue.length > 0) {
 				var q = moveQueue.shift();
@@ -1183,8 +1454,7 @@
 		};
 
 		this.resetGyro = function () {
-			if (pendingSliceTimer) { clearTimeout(pendingSliceTimer); pendingSliceTimer = null; }
-			if (pendingWideTimer) { clearTimeout(pendingWideTimer); pendingWideTimer = null; }
+			clearPendingCoreComp();
 			orbitYaw = DEFAULT_YAW;
 			orbitPitch = DEFAULT_PITCH;
 			applyCameraTransform();
@@ -1213,8 +1483,7 @@
 		};
 
 		this.clearGyro = function () {
-			if (pendingSliceTimer) { clearTimeout(pendingSliceTimer); pendingSliceTimer = null; }
-			if (pendingWideTimer) { clearTimeout(pendingWideTimer); pendingWideTimer = null; }
+			clearPendingCoreComp();
 			gyroActive = false;
 			gyroHasRaw = false;
 			gyroHasBasis = false;
@@ -1233,6 +1502,7 @@
 		};
 
 		this.initializeTwisty = function (options) {
+			previewState = null;
 			buildCube(options.dimension || 3, options.faceColors || DEFAULT_RAW_HEX);
 			that.resize();
 		};
@@ -1245,8 +1515,7 @@
 			if (typeof window !== 'undefined' && window.removeEventListener) {
 				window.removeEventListener('focus', onVisibilityOrFocusReturn);
 			}
-			if (pendingSliceTimer) { clearTimeout(pendingSliceTimer); pendingSliceTimer = null; }
-			if (pendingWideTimer) { clearTimeout(pendingWideTimer); pendingWideTimer = null; }
+			clearPendingCoreComp();
 			if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
 			disposeCubeMeshes();
 			renderer.dispose();
@@ -2127,7 +2396,7 @@
 		CSTPP.emit('gyroReset', source || 'manual');
 		if (typeof logohint !== 'undefined' && logohint.push) {
 			var isGestureSrc = typeof source === 'string' && /^[URFDLB]\d+$/.test(source);
-			logohint.push(isGestureSrc ? ('Gyro Reset (' + source + ')') : (CSTPP.isRuLocale && CSTPP.isRuLocale() ? 'Гироскоп сброшен' : 'Gyro Reset'));
+			logohint.push(isGestureSrc ? ('Gyro Reset (' + source + ')') : (CSTPP.L ? CSTPP.L('Gyro Reset', 'Гироскоп сброшен', 'Giroscopio reiniciado', 'ジャイロをリセット') : 'Gyro Reset'));
 		}
 		return true;
 	}
@@ -2156,7 +2425,7 @@
 		CSTPP.emit('cubeSolvedReset', source || 'manual');
 		if (typeof logohint !== 'undefined' && logohint.push) {
 			var isGestureSrc = typeof source === 'string' && /^[URFDLB]\d+$/.test(source);
-			logohint.push(isGestureSrc ? ('Cube Solved Reset (' + source + ')') : (CSTPP.isRuLocale && CSTPP.isRuLocale() ? 'Состояние куба сброшено' : 'Cube State Reset'));
+			logohint.push(isGestureSrc ? ('Cube Solved Reset (' + source + ')') : (CSTPP.L ? CSTPP.L('Cube State Reset', 'Состояние куба сброшено', 'Estado del cubo reiniciado', 'キューブ状態をリセット') : 'Cube State Reset'));
 		}
 		return true;
 	}
@@ -2177,7 +2446,7 @@
 			if (lastPhysicalMove && (now - lastPhysicalMove.ts) <= 120) {
 				var sliceInfo = getSliceCoreRotation(lastPhysicalMove.move, mv);
 				if (sliceInfo && activeSmartScene && !activeSmartScene._disposed) {
-					activeSmartScene.compensateSliceDrift(sliceInfo, lastPhysicalMove.ts);
+					activeSmartScene.compensateSliceDrift(sliceInfo, lastPhysicalMove.ts, now);
 					lastPhysicalMove = null;
 					handledSlice = true;
 				}
@@ -2253,17 +2522,64 @@
 			return null;
 		}
 
+		function isMainSmartContainer(el) {
+			if (!el) return true;
+			try {
+				if (el.closest && (el.closest('.dialog') || el.closest('.cstpp-recons-modal'))) return false;
+			} catch (e) {}
+			return true;
+		}
+
+		function isSmart3DDesired() {
+			if (typeof kernel === 'undefined' || !kernel.getProp) return false;
+			if (kernel.getProp('input') !== 'g') return false;
+			var gv = String(kernel.getProp('giiVRC', 'v') || 'v');
+			if (gv === 'n' || /^q/.test(gv)) return false;
+			return true;
+		}
+
+		function isSceneMountedCleanly(sc) {
+			if (!sc || sc._disposed || sc._contextLost) return false;
+			var el = sc.getDomElement ? sc.getDomElement() : null;
+			if (!el) return false;
+			if (typeof el.isConnected === 'boolean' && !el.isConnected) return false;
+			if (el.parentNode && el.parentNode.children && el.parentNode.children.length > 1) return false;
+			return true;
+		}
+
+		var ensuringSmart3D = false;
+		var lastEnsureSmart3DTs = 0;
+
+		function ensureSmart3DMounted(forceNow) {
+			if (ensuringSmart3D || !isSmart3DDesired()) return false;
+			if (isSceneMountedCleanly(activeSmartScene)) return false;
+			var nowTs = Date.now();
+			if (!forceNow && (nowTs - lastEnsureSmart3DTs) < 1200) return false;
+			if (typeof timer === 'undefined' || !timer.giiker || typeof timer.giiker.setVRC !== 'function') return false;
+			lastEnsureSmart3DTs = nowTs;
+			ensuringSmart3D = true;
+			try {
+				timer.giiker.setVRC(true);
+				return isSceneMountedCleanly(activeSmartScene);
+			} catch (e) {
+				return false;
+			} finally {
+				ensuringSmart3D = false;
+			}
+		}
+
 		puzzleFactory.init = function (options, moveListener, parent, callback) {
 			var puzzle = options && options.puzzle ? String(options.puzzle) : '';
 			var style = options && options.style ? String(options.style) : 'v';
 			var isCube = /^cube([2-7])$/.exec(puzzle);
 			var isQcube = /^q/.test(style);
+			var parentEl = parent && parent[0] ? parent[0] : parent;
+			var isMainParent = isMainSmartContainer(parentEl);
 			var isVirtualTimer = (kernel.getProp('input') === 'v') || !!(options && options.allowDragging);
-			var isSmart = !isVirtualTimer && (kernel.getProp('input') === 'g');
+			var isSmart = !isVirtualTimer && isMainParent && (kernel.getProp('input') === 'g');
 			var dimNum = isCube ? parseInt(isCube[1], 10) : 0;
 			var shouldUse3D = !!(isCube && !isQcube && isSmart);
 
-			var parentEl = parent && parent[0] ? parent[0] : parent;
 			if (!shouldUse3D) {
 				var prev = findCache(parentEl);
 				if (prev) {
@@ -2275,7 +2591,7 @@
 			}
 
 			var entry = findCache(parentEl);
-			var isInit = !entry || entry[1] !== isSmart || entry[2]._disposed;
+			var isInit = !entry || entry[1] !== isSmart || entry[2]._disposed || entry[2]._contextLost;
 			if (isInit) {
 				if (entry && entry[2]) entry[2].dispose();
 				try {
@@ -2283,7 +2599,7 @@
 					var proxy = sceneObj.createPuzzleProxy();
 					if (entry) { entry[1] = isSmart; entry[2] = sceneObj; entry[3] = proxy; }
 					else { entry = [parentEl, isSmart, sceneObj, proxy]; parentCache.push(entry); }
-					if (isSmart) activeSmartScene = sceneObj;
+					if (isSmart && isMainParent) activeSmartScene = sceneObj;
 					if (parent && parent.empty) parent.empty().append(proxy.getDomElement());
 					else if (parentEl) { parentEl.innerHTML = ''; parentEl.appendChild(proxy.getDomElement()); }
 					if (typeof moveListener === 'function') proxy.addMoveListener(moveListener);
@@ -2291,6 +2607,14 @@
 					console.error('[csTimer++] WebGL 3D init failed, falling back:', err);
 					return origInit.call(this, options, moveListener, parent, callback);
 				}
+			} else {
+				// Guard against stale native vcube canvas or detached DOM node when csTimer reuses parentEl
+				var existingEl = entry[3].getDomElement();
+				if (parentEl && (existingEl.parentNode !== parentEl || (parentEl.children && parentEl.children.length > 1))) {
+					if (parent && parent.empty) parent.empty().append(existingEl);
+					else { parentEl.innerHTML = ''; parentEl.appendChild(existingEl); }
+				}
+				if (isSmart && isMainParent) activeSmartScene = entry[2];
 			}
 
 			var faceColors = DEFAULT_RAW_HEX.slice();
@@ -2312,6 +2636,9 @@
 			GiikerCube.callback = function (facelet, prevMoves, lastTs, hardware, puzzle) {
 				if (typeof facelet === 'string' && facelet.length === 54) {
 					lastRawPacket = { facelet: facelet, hardware: hardware, puzzle: puzzle };
+				}
+				if (isSmart3DDesired() && !isSceneMountedCleanly(activeSmartScene)) {
+					ensureSmart3DMounted(false);
 				}
 				var prevSt = (typeof timer !== 'undefined' && timer.status) ? timer.status() : -1;
 				var hostWallNow = Date.now();
@@ -2467,84 +2794,111 @@
 
 		// Register native csTimer options in Options -> Virtual & Bluetooth (with native [?] help buttons)
 		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
-			var isRuOpt = CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+			var L = CSTPP.L || function (en) { return en; };
 			var gestureLabels = GESTURE_OPT_KEYS.map(function (k) {
-				return k === 'off' ? (isRuOpt ? 'Выкл' : 'Off') : k;
+				return k === 'off' ? L('Off', 'Выкл', 'Desactivado', 'オフ') : k;
 			});
 			if (CSTPP.registerOptionHelp) {
 				CSTPP.registerOptionHelp(
 					'giiGyroMode',
-					isRuOpt ? 'Гироскоп смарткуба' : 'SmartCube gyroscope',
-					isRuOpt
-						? 'Включает или полностью отключает отслеживание и запись гироскопа смарткуба.'
-						: 'Enables or completely disables SmartCube gyroscope tracking and recording.'
+					L('SmartCube gyroscope', 'Гироскоп смарткуба', 'Giroscopio SmartCube', 'スマートキューブ ジャイロ'),
+					L(
+						'Enables or completely disables SmartCube gyroscope tracking and recording.',
+						'Включает или полностью отключает отслеживание и запись гироскопа смарткуба.',
+						'Activa o desactiva por completo el seguimiento y la grabación del giroscopio del SmartCube.',
+						'スマートキューブのジャイロ追跡および記録を有効または完全に無効にします。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiGyroDriftComp',
-					isRuOpt ? 'Компенсация дрейфа гироскопа' : 'Gyro drift compensation',
-					isRuOpt
-						? 'Включает 3-уровневую компенсацию дрейфа гироскопа по оси рыскания (ZUPT, оценка смещения, привязка к осям). По умолчанию выключена для чистого сырого гироскопа без искусственных поправок.'
-						: 'Enables 3-layer gyroscope yaw drift compensation (ZUPT, bias-rate estimation, cardinal-yaw anchor). Off by default for raw uncompensated IMU tracking without injected corrections.'
+					L('Gyro drift compensation', 'Компенсация дрейфа гироскопа', 'Compensación de deriva del giroscopio', 'ジャイロドリフト補正'),
+					L(
+						'Enables 3-layer gyroscope yaw drift compensation (ZUPT, bias-rate estimation, cardinal-yaw anchor). Off by default for raw uncompensated IMU tracking without injected corrections.',
+						'Включает 3-уровневую компенсацию дрейфа гироскопа по оси рыскания (ZUPT, оценка смещения, привязка к осям). По умолчанию выключена для чистого сырого гироскопа без искусственных поправок.',
+						'Activa la compensación de deriva de giroscopio de 3 capas (ZUPT, estimación de sesgo y anclaje cardinal). Desactivada por defecto para lectura IMU pura sin correcciones.',
+						'3層ヨー軸ドリフト補正（ZUPT、バイアス推定、基本方位アンカー）を有効にします。未補正の生IMU追跡のため初期値はオフです。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiIncInsp',
-					isRuOpt ? 'Записывать инспекцию' : 'Record inspection',
-					isRuOpt
-						? 'Записывает вращения куба во время инспекции перед сборкой и отображает серый участок инспекции в 3D-повторе и на таймлайне реконструкции.'
-						: 'Records cube gyroscope orientation during pre-solve inspection and displays the gray inspection segment in the 3D replay and reconstruction timeline.'
+					L('Record inspection', 'Записывать инспекцию', 'Grabar inspección', 'インスペクションを記録'),
+					L(
+						'Records cube gyroscope orientation during pre-solve inspection and displays the gray inspection segment in the 3D replay and reconstruction timeline.',
+						'Записывает вращения куба во время инспекции перед сборкой и отображает серый участок инспекции в 3D-повторе и на таймлайне реконструкции.',
+						'Graba la orientación del giroscopio durante la inspección previa y muestra el tramo gris de inspección en el visor 3D y la línea de tiempo.',
+						'ソルブ前のインスペクション中のキューブ回転を記録し、3Dリプレイとリコンストラクションのタイムラインにグレー区間で表示します。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiGyroReset',
-					isRuOpt ? 'Жест сброса гироскопа' : 'Gyro-reset gesture',
-					isRuOpt
-						? 'Выбирает жест в режиме ожидания (например, U4 или D8), который сбрасывает ориентацию гироскопа смарткуба.'
-						: 'Selects the idle cube gesture (e.g. U4 or D8) that resets the SmartCube gyroscope orientation.'
+					L('Gyro-reset gesture', 'Жест сброса гироскопа', 'Gesto de reinicio de giroscopio', 'ジャイロリセット ジェスチャー'),
+					L(
+						'Selects the idle cube gesture (e.g. U4 or D8) that resets the SmartCube gyroscope orientation.',
+						'Выбирает жест в режиме ожидания (например, U4 или D8), который сбрасывает ориентацию гироскопа смарткуба.',
+						'Selecciona el gesto en reposo (p. ej. U4 o D8) que reinicia la orientación del giroscopio del SmartCube.',
+						'待機中にスマートキューブのジャイロ向きをリセットするジェスチャー（例：U4やD8）を選択します。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiStateReset',
-					isRuOpt ? 'Жест сброса состояния куба' : 'Cube-state-reset gesture',
-					isRuOpt
-						? 'Выбирает жест в режиме ожидания (например, D4 или D8), который сбрасывает состояние смарткуба как собранного.'
-						: 'Selects the idle cube gesture (e.g. D4 or D8) that marks the SmartCube state as solved.'
+					L('Cube-state-reset gesture', 'Жест сброса состояния куба', 'Gesto de reinicio de estado', '状態リセット ジェスチャー'),
+					L(
+						'Selects the idle cube gesture (e.g. D4 or D8) that marks the SmartCube state as solved.',
+						'Выбирает жест в режиме ожидания (например, D4 или D8), который сбрасывает состояние смарткуба как собранного.',
+						'Selecciona el gesto en reposo (p. ej. D4 o D8) que restablece el SmartCube como resuelto.',
+						'待機中にスマートキューブを完成状態としてリセットするジェスチャー（例：D4やD8）を選択します。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiStackmatSim',
-					isRuOpt ? 'Симуляция стакмата (гироскоп)' : 'Stackmat simulation (gyroscope)',
-					isRuOpt
-						? 'Имитирует стакмат через гироскоп смарткуба (Никогда / Только старт / Только стоп / Всегда): на старте ждёт постановки на стол (зелёный таймер; ход до стола = DNF) и стартует при подъёме; на финише останавливает таймер при постановке собранного куба (или +2 за 1 ход HTM, если включены штрафы +2).'
-						: 'Simulates a Stackmat timer via the SmartCube gyroscope (Never / Only start / Only end / Always): on start, waits for the cube to rest on the table (green timer; turning before table = DNF) and starts on lift; on finish, stops when placed on the table solved (or +2 when 1 HTM away, if +2 penalties are enabled).'
+					L('Stackmat simulation (gyroscope)', 'Симуляция стакмата (гироскоп)', 'Simulación Stackmat (giroscopio)', 'スタックマット擬似モード（ジャイロ）'),
+					L(
+						'Simulates a Stackmat timer via the SmartCube gyroscope (Never / Only start / Only end / Always): on start, waits for the cube to rest on the table (green timer; turning before table = DNF) and starts on lift; on finish, stops when placed on the table solved (or +2 when 1 HTM away, if +2 penalties are enabled).',
+						'Имитирует стакмат через гироскоп смарткуба (Никогда / Только старт / Только стоп / Всегда): на старте ждёт постановки на стол (зелёный таймер; ход до стола = DNF) и стартует при подъёме; на финише останавливает таймер при постановке собранного куба (или +2 за 1 ход HTM, если включены штрафы +2).',
+						'Simula un Stackmat mediante el giroscopio del SmartCube (Nunca / Solo inicio / Solo fin / Siempre): al iniciar espera a apoyar el cubo en la mesa (temporizador verde; girar antes = DNF) y arranca al levantarlo; al terminar detiene al apoyarlo resuelto (o +2 a 1 giro HTM si +2 está activado).',
+						'スマートキューブのジャイロでスタックマットを擬似再現します（しない / スタートのみ / ストップのみ / 常に）：開始時は机に置くと緑色になり持ち上げでスタート（置く前に回すとDNF）、終了時は完成させて机に置くと停止します（+2有効時は1 HTM手前でも+2で停止）。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiStackmatPlus2',
-					isRuOpt ? 'Штрафы +2 в симуляции стакмата' : 'Stackmat simulation +2',
-					isRuOpt
-						? 'Если включено, постановка куба на стол за 1 ход внешней грани (1 HTM) от собранного останавливает таймер со штрафом +2. Отключите, чтобы остановка срабатывала только на полностью собранном кубе.'
-						: 'When enabled, placing the cube on the table 1 outer face turn (1 HTM) away from solved stops the timer with a +2 penalty. Disable to stop only when fully solved.'
+					L('Stackmat simulation +2', 'Штрафы +2 в симуляции стакмата', 'Penalización +2 en simulación Stackmat', 'スタックマット擬似モード +2判定'),
+					L(
+						'When enabled, placing the cube on the table 1 outer face turn (1 HTM) away from solved stops the timer with a +2 penalty. Disable to stop only when fully solved.',
+						'Если включено, постановка куба на стол за 1 ход внешней грани (1 HTM) от собранного останавливает таймер со штрафом +2. Отключите, чтобы остановка срабатывала только на полностью собранном кубе.',
+						'Si está activado, apoyar el cubo a 1 giro de cara exterior (1 HTM) de resuelto detiene el temporizador con +2. Desactívalo para detener solo al estar completamente resuelto.',
+						'有効にすると、完成まで外層1手（1 HTM）の状態でも机に置いた際に+2ペナルティでタイマーを停止します。無効にすると完全完成時のみ停止します。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiStackmatStartMs',
-					isRuOpt ? 'Время старта стакмата (мс)' : 'Stackmat start time (ms)',
-					isRuOpt
-						? 'Сколько миллисекунд куб должен неподвижно лежать на столе для готовности старта (зелёный таймер). По умолчанию 420 мс.'
-						: 'Milliseconds the cube must remain motionless on the table to arm the timer (green LCD) before lift-off. Default 420 ms.'
+					L('Stackmat start time (ms)', 'Время старта стакмата (мс)', 'Tiempo de inicio Stackmat (ms)', 'スタックマット開始待機 (ms)'),
+					L(
+						'Milliseconds the cube must remain motionless on the table to arm the timer (green LCD) before lift-off. Default 420 ms.',
+						'Сколько миллисекунд куб должен неподвижно лежать на столе для готовности старта (зелёный таймер). По умолчанию 420 мс.',
+						'Milisegundos que el cubo debe permanecer inmóvil sobre la mesa para armar el temporizador (verde) antes de levantarlo. Por defecto 420 ms.',
+						'タイマーが準備完了（緑表示）になるまでキューブを机上に静止させる時間（ミリ秒）。初期値420ms。'
+					)
 				);
 				CSTPP.registerOptionHelp(
 					'giiStackmatStopMs',
-					isRuOpt ? 'Время остановки стакмата (мс)' : 'Stackmat stop time (ms)',
-					isRuOpt
-						? 'Сколько миллисекунд собранный куб должен неподвижно лежать на столе для остановки таймера (время фиксируется по моменту касания стола). По умолчанию 160 мс.'
-						: 'Milliseconds the solved cube must remain motionless on the table to stop the timer (time is stamped retroactively at touchdown). Default 160 ms.'
+					L('Stackmat stop time (ms)', 'Время остановки стакмата (мс)', 'Tiempo de parada Stackmat (ms)', 'スタックマット停止判定 (ms)'),
+					L(
+						'Milliseconds the solved cube must remain motionless on the table to stop the timer (time is stamped retroactively at touchdown). Default 160 ms.',
+						'Сколько миллисекунд собранный куб должен неподвижно лежать на столе для остановки таймера (время фиксируется по моменту касания стола). По умолчанию 160 мс.',
+						'Milisegundos que el cubo resuelto debe permanecer inmóvil en la mesa para detener el temporizador (el tiempo se marca al tocar la mesa). Por defecto 160 ms.',
+						'完成したキューブを机に置いてから停止確定までの静止時間（タイムは着地瞬間に遡って記録）。初期値160ms。'
+					)
 				);
 			}
 			kernel.regProp(
 				'vrc',
 				'giiGyroMode',
 				1,
-				isRuOpt ? 'Гироскоп смарткуба' : 'SmartCube gyroscope',
+				L('SmartCube gyroscope', 'Гироскоп смарткуба', 'Giroscopio SmartCube', 'スマートキューブ ジャイロ'),
 				[
 					'on',
 					['on', 'off'],
-					isRuOpt ? ['Вкл', 'Выкл'] : ['On', 'Off']
+					L(['On', 'Off'], ['Вкл', 'Выкл'], ['Activado', 'Desactivado'], ['オン', 'オフ'])
 				],
 				1
 			);
@@ -2556,7 +2910,7 @@
 				'vrc',
 				'giiGyroDriftComp',
 				0,
-				isRuOpt ? 'Компенсация дрейфа гироскопа' : 'Gyro drift compensation',
+				L('Gyro drift compensation', 'Компенсация дрейфа гироскопа', 'Compensación de deriva del giroscopio', 'ジャイロドリフト補正'),
 				[false],
 				1
 			);
@@ -2564,7 +2918,7 @@
 				'vrc',
 				'giiIncInsp',
 				0,
-				isRuOpt ? 'Записывать инспекцию' : 'Record inspection',
+				L('Record inspection', 'Записывать инспекцию', 'Grabar inspección', 'インスペクションを記録'),
 				[false],
 				1
 			);
@@ -2572,7 +2926,7 @@
 				'vrc',
 				'giiGyroReset',
 				1,
-				isRuOpt ? 'Жест сброса гироскопа' : 'Gyro-reset gesture',
+				L('Gyro-reset gesture', 'Жест сброса гироскопа', 'Gesto de reinicio de giroscopio', 'ジャイロリセット ジェスチャー'),
 				['U4', GESTURE_OPT_KEYS.slice(), gestureLabels.slice()],
 				1
 			);
@@ -2580,7 +2934,7 @@
 				'vrc',
 				'giiStateReset',
 				1,
-				isRuOpt ? 'Жест сброса состояния куба' : 'Cube-state-reset gesture',
+				L('Cube-state-reset gesture', 'Жест сброса состояния куба', 'Gesto de reinicio de estado', '状態リセット ジェスチャー'),
 				['D4', GESTURE_OPT_KEYS.slice(), gestureLabels.slice()],
 				1
 			);
@@ -2588,13 +2942,16 @@
 				'vrc',
 				'giiStackmatSim',
 				1,
-				isRuOpt ? 'Симуляция стакмата (гироскоп)' : 'Stackmat simulation (gyroscope)',
+				L('Stackmat simulation (gyroscope)', 'Симуляция стакмата (гироскоп)', 'Simulación Stackmat (giroscopio)', 'スタックマット擬似モード（ジャイロ）'),
 				[
 					'never',
 					['never', 'start', 'end', 'always'],
-					isRuOpt
-						? ['Никогда', 'Только старт', 'Только стоп', 'Всегда']
-						: ['Never', 'Only start', 'Only end', 'Always']
+					L(
+						['Never', 'Only start', 'Only end', 'Always'],
+						['Никогда', 'Только старт', 'Только стоп', 'Всегда'],
+						['Nunca', 'Solo inicio', 'Solo fin', 'Siempre'],
+						['しない', 'スタートのみ', 'ストップのみ', '常に']
+					)
 				],
 				1
 			);
@@ -2602,7 +2959,7 @@
 				'vrc',
 				'giiStackmatPlus2',
 				0,
-				isRuOpt ? 'Штрафы +2 в симуляции стакмата' : 'Stackmat simulation +2',
+				L('Stackmat simulation +2', 'Штрафы +2 в симуляции стакмата', 'Penalización +2 en simulación Stackmat', 'スタックマット擬似モード +2判定'),
 				[true],
 				1
 			);
@@ -2610,7 +2967,7 @@
 				'vrc',
 				'giiStackmatStartMs',
 				2,
-				isRuOpt ? 'Время старта стакмата (мс)' : 'Stackmat start time (ms)',
+				L('Stackmat start time (ms)', 'Время старта стакмата (мс)', 'Tiempo de inicio Stackmat (ms)', 'スタックマット開始待機 (ms)'),
 				[SM_ARM_MS, 100, 3000],
 				1
 			);
@@ -2618,7 +2975,7 @@
 				'vrc',
 				'giiStackmatStopMs',
 				2,
-				isRuOpt ? 'Время остановки стакмата (мс)' : 'Stackmat stop time (ms)',
+				L('Stackmat stop time (ms)', 'Время остановки стакмата (мс)', 'Tiempo de parada Stackmat (ms)', 'スタックマット停止判定 (ms)'),
 				[SM_STOP_MS, 50, 2000],
 				1
 			);
@@ -2658,7 +3015,10 @@
 					smAnchorQuat = null;
 					smStillSince = 0;
 				}
-			}, /^(?:giiGyroMode|giiGyroDriftComp|giiIncInsp|giiStackmatSim|giiStackmatPlus2|giiStackmatStartMs|giiStackmatStopMs|input|scrType)$/);
+				if (val && (val[0] === 'input' || val[0] === 'giiVRC')) {
+					setTimeout(function () { ensureSmart3DMounted(true); }, 60);
+				}
+			}, /^(?:giiGyroMode|giiGyroDriftComp|giiIncInsp|giiStackmatSim|giiStackmatPlus2|giiStackmatStartMs|giiStackmatStopMs|input|giiVRC|scrType)$/);
 			kernel.regListener('cstppGyroScr', 'scramble', syncGyroEnabledState);
 			kernel.regListener('cstppGyroScrX', 'scrambleX', syncGyroEnabledState);
 			kernel.regListener('cstppGyroRec', 'time', function (sig, val) {
@@ -2777,13 +3137,21 @@
 			}
 		});
 
-		if (kernel.getProp('input') === 'g' && kernel.getProp('giiVRC') !== 'n' && timer.giiker && timer.giiker.setVRC) {
-			timer.giiker.setVRC(true);
+		if (isSmart3DDesired() && timer.giiker && timer.giiker.setVRC) {
+			ensureSmart3DMounted(true);
+		}
+		setTimeout(function () { ensureSmart3DMounted(false); }, 250);
+		setTimeout(function () { ensureSmart3DMounted(false); }, 1000);
+		if (typeof document !== 'undefined' && document.addEventListener) {
+			document.addEventListener('visibilitychange', function () {
+				if (document.visibilityState === 'visible') ensureSmart3DMounted(false);
+			});
 		}
 
 		CSTPP.smartCube = {
 			DEFAULT_PITCH: DEFAULT_PITCH,
 			getActiveScene: function () { return activeSmartScene; },
+			ensureMounted: ensureSmart3DMounted,
 			createScene: function () { return new CstppCube3DScene(); },
 			handlePhysicalSmartMove: handlePhysicalSmartMove,
 			resetGyro: performGyroReset,

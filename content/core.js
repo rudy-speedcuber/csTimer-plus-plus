@@ -79,13 +79,6 @@
 			bindings: cloneFlat(DEFAULT_VCUBE_BINDINGS),
 			savedPresets: {}
 		},
-		drill: {
-			mode: 'set',
-			set: 'PLL',
-			selectedIds: [],
-			customAlg: "R U R' U' R' F R2 U' R' U' R U R' F'",
-			weakSet: 'AUTO'
-		},
 		tools: {
 			enabled: null // null = ALL tools enabled by default
 		}
@@ -123,13 +116,6 @@
 				bindings: normalizeVcubeBindings(config.vcube.bindings),
 				savedPresets: normalizeSavedPresets(config.vcube.savedPresets)
 			},
-			drill: {
-				mode: config.drill.mode === 'custom' ? 'custom' : 'set',
-				set: config.drill.set || 'PLL',
-				selectedIds: Array.isArray(config.drill.selectedIds) ? config.drill.selectedIds.slice() : [],
-				customAlg: typeof config.drill.customAlg === 'string' ? config.drill.customAlg : '',
-				weakSet: config.drill.weakSet || 'AUTO'
-			},
 			tools: {
 				enabled: Array.isArray(config.tools.enabled) ? config.tools.enabled.slice() : null
 			}
@@ -148,14 +134,6 @@
 			if (v.savedPresets && typeof v.savedPresets === 'object') {
 				config.vcube.savedPresets = normalizeSavedPresets(v.savedPresets);
 			}
-		}
-		var d = incoming.drill;
-		if (d && typeof d === 'object') {
-			if (d.mode === 'set' || d.mode === 'custom') config.drill.mode = d.mode;
-			if (/^(OLL|PLL|CMLL|COLL|ZBLL)$/.test(d.set || '')) config.drill.set = d.set;
-			if (Array.isArray(d.selectedIds)) config.drill.selectedIds = d.selectedIds.slice();
-			if (typeof d.customAlg === 'string') config.drill.customAlg = d.customAlg;
-			if (/^(AUTO|OLL|PLL|CMLL|COLL|ZBLL)$/.test(d.weakSet || '')) config.drill.weakSet = d.weakSet;
 		}
 		var t = incoming.tools;
 		if (t && typeof t === 'object') {
@@ -224,8 +202,6 @@
 			if (patch.savedPresets && typeof patch.savedPresets === 'object') {
 				config.vcube.savedPresets = normalizeSavedPresets(patch.savedPresets);
 			}
-		} else if (section === 'drill') {
-			mergeIncoming({ drill: patch });
 		} else if (section === 'tools') {
 			mergeIncoming({ tools: patch });
 		} else {
@@ -238,10 +214,49 @@
 
 	var gyroSolveStore = {};
 	var gyroBySolSig = {};
+	var gyroByScramble = {};
 	var inspTimeStore = {};
 	var inspBySolSig = {};
+	var reconEditStore = {};
+	var reconEditBySolSig = {};
 	var pendingBatchResolvers = {};
 	var batchReqSeq = 0;
+	var bridgeHydrated = false;
+	var bridgeHydrateWaiters = [];
+
+	function markBridgeHydrated() {
+		if (bridgeHydrated) return;
+		bridgeHydrated = true;
+		var list = bridgeHydrateWaiters.slice();
+		bridgeHydrateWaiters.length = 0;
+		for (var i = 0; i < list.length; i++) {
+			try { list[i](); } catch (e) {}
+		}
+	}
+
+	function isBridgePresent() {
+		if (bridgeHydrated) return true;
+		try {
+			return !!(typeof document !== 'undefined' && document.documentElement &&
+				document.documentElement.getAttribute && document.documentElement.getAttribute('data-cstpp-bridge') === '1');
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function waitForBridgeHydration(maxWaitMs) {
+		if (bridgeHydrated || !isBridgePresent()) return Promise.resolve();
+		return new Promise(function (resolve) {
+			var settled = false;
+			var done = function () {
+				if (settled) return;
+				settled = true;
+				resolve();
+			};
+			bridgeHydrateWaiters.push(done);
+			setTimeout(done, typeof maxWaitMs === 'number' ? maxWaitMs : 2500);
+		});
+	}
 
 	// --- Compact Gyro v3 Codec (~3x smaller than v2 JSON, higher angular precision via Smallest-Three) ---
 	// Frame layout: 48 bits = 6 bytes = 8 Base64 chars per frame:
@@ -492,9 +507,32 @@
 		if (!key || !packed) return;
 		var sep = key.indexOf('||');
 		if (sep >= 0) {
+			var scr = key.slice(0, sep).trim().replace(/\s+/g, ' ');
 			var sig = key.slice(sep + 2);
 			if (sig) gyroBySolSig[sig] = packed;
+			if (scr) {
+				if (!gyroByScramble[scr]) gyroByScramble[scr] = [];
+				var arr = gyroByScramble[scr];
+				var updated = false;
+				for (var i = 0; i < arr.length; i++) {
+					if (arr[i].key === key) { arr[i].rec = packed; updated = true; break; }
+				}
+				if (!updated) arr.push({ key: key, rec: packed });
+			}
 		}
+	}
+
+	function countRawSolMovesQuick(solStr) {
+		if (!solStr || typeof solStr !== 'string') return 0;
+		var m = solStr.trim().match(/\S+/g);
+		return m ? m.length : 0;
+	}
+
+	function getGyroOriCountQuick(packed) {
+		if (!packed || typeof packed !== 'object') return 0;
+		if (typeof packed.o === 'string') return Math.floor(packed.o.length / 2);
+		if (Array.isArray(packed.oris)) return packed.oris.length;
+		return 0;
 	}
 
 	function saveSolveGyro(scramble, solStr, data) {
@@ -520,7 +558,40 @@
 			var sig = makeSolSig(solStr);
 			if (sig) raw = gyroBySolSig[sig];
 		}
+		if (!raw && scramble) {
+			var normScr = String(scramble || '').trim().replace(/\s+/g, ' ');
+			var cands = normScr ? gyroByScramble[normScr] : null;
+			if (cands && cands.length > 0) {
+				var targetCnt = countRawSolMovesQuick(solStr);
+				var best = null;
+				for (var ci = cands.length - 1; ci >= 0; ci--) {
+					var oCnt = getGyroOriCountQuick(cands[ci].rec);
+					if (targetCnt > 0 && oCnt === targetCnt) {
+						best = cands[ci].rec;
+						break;
+					}
+				}
+				if (!best && cands.length === 1) best = cands[0].rec;
+				raw = best;
+			}
+		}
 		return raw ? unpackGyroRecord(raw, skipFrames) : null;
+	}
+
+	function normalizeEntryPairs(raw) {
+		if (!raw) return [];
+		if (typeof raw === 'string') {
+			try { raw = JSON.parse(raw); } catch (e) { return []; }
+		}
+		if (Array.isArray(raw)) return raw;
+		if (raw && typeof raw === 'object') {
+			var out = [];
+			for (var k in raw) {
+				if (Object.prototype.hasOwnProperty.call(raw, k)) out.push([k, raw[k]]);
+			}
+			return out;
+		}
+		return [];
 	}
 
 	function exportAllGyroEntries() {
@@ -534,11 +605,12 @@
 	}
 
 	function importGyroEntries(entries) {
-		if (!Array.isArray(entries) || entries.length === 0) return Promise.resolve(0);
+		var list = normalizeEntryPairs(entries);
+		if (!list.length) return Promise.resolve(0);
 		var batchMap = {};
 		var count = 0;
-		for (var i = 0; i < entries.length; i++) {
-			var pair = entries[i];
+		for (var i = 0; i < list.length; i++) {
+			var pair = list[i];
 			if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[0] && pair[1] && typeof pair[1] === 'object') {
 				var packed = packGyroRecord(pair[1]);
 				gyroSolveStore[pair[0]] = packed;
@@ -559,12 +631,116 @@
 				resolve(count);
 			};
 			pendingBatchResolvers[reqId] = finish;
-			setTimeout(finish, 1200);
+			var gyroTimeoutMs = isBridgePresent() ? Math.min(20000, Math.max(8000, count * 25)) : 200;
+			setTimeout(finish, gyroTimeoutMs);
 			try {
 				window.postMessage({
 					__cstppBridge: true,
 					type: 'save_gyro_batch',
 					data: { reqId: reqId, map: batchMap }
+				}, '*');
+			} catch (e) {
+				finish();
+			}
+		});
+	}
+
+	function saveReconEdit(scramble, solStr, editRecord) {
+		if (!solStr || !editRecord || !Array.isArray(editRecord.moves)) return false;
+		var key = makeSolveKey(scramble, solStr);
+		var sig = makeSolSig(solStr);
+		var payload = {
+			v: 1,
+			moves: editRecord.moves.map(function (m) {
+				return { s: String(m.s || m.str || ''), t: Math.max(0, Math.round(m.t != null ? m.t : (m.ts || 0))), i: m.i || m.isInspection ? 1 : 0 };
+			})
+		};
+		reconEditStore[key] = payload;
+		if (sig) reconEditBySolSig[sig] = payload;
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'save_recon_edit',
+				data: { key: key, data: payload }
+			}, '*');
+		} catch (e) {}
+		emit('reconEditUpdated', key);
+		return true;
+	}
+
+	function getReconEdit(scramble, solStr) {
+		if (!solStr) return null;
+		var key = makeSolveKey(scramble, solStr);
+		var rec = reconEditStore[key];
+		if (!rec) {
+			var sig = makeSolSig(solStr);
+			if (sig) rec = reconEditBySolSig[sig];
+		}
+		return rec || null;
+	}
+
+	function deleteReconEdit(scramble, solStr) {
+		if (!solStr) return false;
+		var key = makeSolveKey(scramble, solStr);
+		var sig = makeSolSig(solStr);
+		var existed = !!(reconEditStore[key] || (sig && reconEditBySolSig[sig]));
+		delete reconEditStore[key];
+		if (sig) delete reconEditBySolSig[sig];
+		try {
+			window.postMessage({
+				__cstppBridge: true,
+				type: 'delete_recon_edit',
+				data: { key: key }
+			}, '*');
+		} catch (e) {}
+		emit('reconEditUpdated', key);
+		return existed;
+	}
+
+	function exportAllReconEdits() {
+		var out = [];
+		for (var k in reconEditStore) {
+			if (Object.prototype.hasOwnProperty.call(reconEditStore, k) && reconEditStore[k]) {
+				out.push([k, reconEditStore[k]]);
+			}
+		}
+		return out;
+	}
+
+	function importReconEdits(entries) {
+		var list = normalizeEntryPairs(entries);
+		if (!list.length) return Promise.resolve(0);
+		var batch = {};
+		var cnt = 0;
+		for (var i = 0; i < list.length; i++) {
+			var p = list[i];
+			if (Array.isArray(p) && typeof p[0] === 'string' && p[0] && p[1] && Array.isArray(p[1].moves)) {
+				reconEditStore[p[0]] = p[1];
+				var sep = p[0].indexOf('||');
+				if (sep >= 0) reconEditBySolSig[p[0].slice(sep + 2)] = p[1];
+				batch[p[0]] = p[1];
+				cnt++;
+			}
+		}
+		if (!cnt) return Promise.resolve(0);
+		emit('reconEditUpdated', cnt);
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function () {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve(cnt);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			var reconTimeoutMs = isBridgePresent() ? Math.min(15000, Math.max(5000, cnt * 25)) : 200;
+			setTimeout(finish, reconTimeoutMs);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'save_recon_edit_batch',
+					data: { reqId: reqId, map: batch }
 				}, '*');
 			} catch (e) {
 				finish();
@@ -628,13 +804,14 @@
 	}
 
 	function importInspEntries(entries, returnPromise) {
-		if (!Array.isArray(entries) || !entries.length) {
+		var list = normalizeEntryPairs(entries);
+		if (!list.length) {
 			return returnPromise ? Promise.resolve(0) : 0;
 		}
 		var batch = {};
 		var cnt = 0;
-		for (var i = 0; i < entries.length; i++) {
-			var p = entries[i];
+		for (var i = 0; i < list.length; i++) {
+			var p = list[i];
 			if (Array.isArray(p) && typeof p[0] === 'string' && p[0] && typeof p[1] === 'number' && isFinite(p[1]) && p[1] >= 0) {
 				var ms = Math.round(p[1]);
 				inspTimeStore[p[0]] = ms;
@@ -667,7 +844,8 @@
 				resolve(cnt);
 			};
 			pendingBatchResolvers[reqId] = finish;
-			setTimeout(finish, 1200);
+			var inspTimeoutMs = isBridgePresent() ? Math.min(20000, Math.max(8000, cnt * 20)) : 200;
+			setTimeout(finish, inspTimeoutMs);
 			try {
 				window.postMessage({
 					__cstppBridge: true,
@@ -911,19 +1089,21 @@
 		CSTPP._inspTrackerInstalled = true;
 
 		if (typeof kernel.regProp === 'function') {
-			var isRuIns = isRuLocale();
 			registerOptionHelp(
 				'cstppInsTime',
-				isRuIns ? 'Длительность инспекции (сек)' : 'Inspection duration (sec)',
-				isRuIns
-					? 'Задаёт собственную длительность инспекции WCA (от 1 до 600 секунд, по умолчанию 15). Пороги +2 и DNF (N и N+2 сек) и обратный отсчёт автоматически подстраиваются для всех режимов таймера.'
-					: 'Sets a custom WCA inspection duration (1 to 600 seconds, default 15). Automatically adjusts countdown display and +2 / DNF thresholds (N and N+2 sec) across all timer input modes.'
+				L('Inspection duration (sec)', 'Длительность инспекции (сек)', 'Duración de inspección (seg)', 'インスペクション時間 (秒)'),
+				L(
+					'Sets a custom WCA inspection duration (1 to 600 seconds, default 15). Automatically adjusts countdown display and +2 / DNF thresholds (N and N+2 sec) across all timer input modes.',
+					'Задаёт собственную длительность инспекции WCA (от 1 до 600 секунд, по умолчанию 15). Пороги +2 и DNF (N и N+2 сек) и обратный отсчёт автоматически подстраиваются для всех режимов таймера.',
+					'Define una duración personalizada de inspección WCA (de 1 a 600 segundos, por defecto 15). Ajusta automáticamente la cuenta regresiva y los límites de +2 / DNF (N y N+2 seg) en todos los modos.',
+					'WCAインスペクション時間をカスタム設定します（1〜600秒、初期値15秒）。すべてのタイマー入力モードでカウントダウン表示と+2/DNFしきい値（N秒・N+2秒）が自動調整されます。'
+				)
 			);
 			kernel.regProp(
 				'timer',
 				'cstppInsTime',
 				2,
-				isRuIns ? 'Длительность инспекции (сек)' : 'Inspection duration (sec)',
+				L('Inspection duration (sec)', 'Длительность инспекции (сек)', 'Duración de inspección (seg)', 'インスペクション時間 (秒)'),
 				[15, 1, 600],
 				1
 			);
@@ -1058,10 +1238,32 @@
 		});
 	}
 
+	function getLocale() {
+		var langStr = '';
+		if (typeof LANG_CUR !== 'undefined' && LANG_CUR) langStr = String(LANG_CUR);
+		else if (typeof kernel !== 'undefined' && kernel.getProp) langStr = String(kernel.getProp('lang', '') || '');
+		if (/^ru/i.test(langStr)) return 'ru';
+		if (/^es/i.test(langStr)) return 'es';
+		if (/^ja/i.test(langStr)) return 'ja';
+		if (typeof BUTTON_OPTIONS !== 'undefined') {
+			var bo = String(BUTTON_OPTIONS);
+			if (/[а-яё]/i.test(bo)) return 'ru';
+			if (/[\u3040-\u30ff\u4e00-\u9faf]/.test(bo)) return 'ja';
+			if (/opci[oó]/i.test(bo)) return 'es';
+		}
+		return 'en';
+	}
+
 	function isRuLocale() {
-		return (typeof LANG_CUR !== 'undefined' && /^ru/i.test(String(LANG_CUR))) ||
-			(typeof kernel !== 'undefined' && kernel.getProp && /^ru/i.test(String(kernel.getProp('lang', '')))) ||
-			(typeof BUTTON_OPTIONS !== 'undefined' && /[а-яё]/i.test(String(BUTTON_OPTIONS)));
+		return getLocale() === 'ru';
+	}
+
+	function L(en, ru, es, ja) {
+		var loc = getLocale();
+		if (loc === 'ru' && ru !== undefined) return ru;
+		if (loc === 'es' && es !== undefined) return es;
+		if (loc === 'ja' && ja !== undefined) return ja;
+		return en;
 	}
 
 	function getSolvingMethod() {
@@ -1072,53 +1274,66 @@
 	function installGlobalMethodAndTagsProps() {
 		if (CSTPP._globalPropsInstalled || typeof kernel === 'undefined' || typeof kernel.regProp !== 'function') return;
 		CSTPP._globalPropsInstalled = true;
-		var isRu = isRuLocale();
 		registerOptionHelp(
 			'cstppMethod',
-			isRu ? 'Метод сборки' : 'Solving method',
-			isRu
-				? 'Выбирает основной метод (CFOP, Roux, ZZ, ZB или Новичковый) для расчёта этапов в левой статистике, в окне реконструкции и в инструменте Algorithm Statistics.'
-				: 'Selects your primary solving method (CFOP, Roux, ZZ, ZB, or Beginner\'s) for left-panel stage splits, CubeDB reconstructions, and Algorithm Statistics.'
+			L('Solving method', 'Метод сборки', 'Método de resolución', '解法メソッド'),
+			L(
+				'Selects your primary solving method (CFOP, Roux, ZZ, ZB, or Beginner\'s) for left-panel stage splits, CubeDB reconstructions, and Algorithm Statistics.',
+				'Выбирает основной метод (CFOP, Roux, ZZ, ZB или Новичковый) для расчёта этапов в левой статистике, в окне реконструкции и в инструменте Algorithm Statistics.',
+				'Selecciona tu método principal (CFOP, Roux, ZZ, ZB o Principiante) para los parciales del panel izquierdo, reconstrucciones CubeDB y Algorithm Statistics.',
+				'左パネルのステージ別統計、CubeDBリコンストラクション、およびアルゴリズム統計で使用するメイン解法（CFOP / Roux / ZZ / ZB / 初心者法）を選択します。'
+			)
 		);
 		kernel.regProp(
 			'kernel',
 			'cstppMethod',
 			1,
-			isRu ? 'Метод сборки (статистика и реконструкции)' : 'Solving method (stats & reconstructions)',
+			L('Solving method (stats & reconstructions)', 'Метод сборки (статистика и реконструкции)', 'Método de resolución (estadísticas y reconstrucciones)', '解法メソッド（統計・リコンストラクション）'),
 			[
 				'cfop',
 				['cfop', 'roux', 'zz', 'zb', 'beginner'],
-				isRu ? ['CFOP', 'Roux', 'ZZ', 'ZB', 'Новичковый'] : ['CFOP', 'Roux', 'ZZ', 'ZB', "Beginner's"]
+				L(
+					['CFOP', 'Roux', 'ZZ', 'ZB', "Beginner's"],
+					['CFOP', 'Roux', 'ZZ', 'ZB', 'Новичковый'],
+					['CFOP', 'Roux', 'ZZ', 'ZB', 'Principiante'],
+					['CFOP', 'Roux', 'ZZ', 'ZB', '初心者法']
+				)
 			],
 			1
 		);
 		registerOptionHelp(
 			'cstppAutoTag',
-			isRu ? 'Авто-теги скипов, X-Cross и Optimal Cross' : 'Auto-tag skips, X-Cross & Optimal Cross',
-			isRu
-				? 'Автоматически добавляет в комментарий к сборке теги скипов (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross и Optimal Cross (если крест собран за оптимальное число ходов STM). Ручные заметки сохраняются.'
-				: 'Automatically appends tags for skips (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross, and Optimal Cross (when the cross matches optimal STM length) to solve comments. Existing notes are preserved.'
+			L('Auto-tag skips, X-Cross & Optimal Cross', 'Авто-теги скипов, X-Cross и Optimal Cross', 'Auto-etiquetar skips, X-Cross y Optimal Cross', 'スキップ・X-Cross・最適クロス自動タグ'),
+			L(
+				'Automatically appends tags for skips (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross, and Optimal Cross (when the cross matches optimal STM length) to solve comments. Existing notes are preserved.',
+				'Автоматически добавляет в комментарий к сборке теги скипов (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross и Optimal Cross (если крест собран за оптимальное число ходов STM). Ручные заметки сохраняются.',
+				'Añade automáticamente etiquetas de skips (OLL/PLL/LL/CMLL/LSE/ZBLL Skip), X-Cross / XX-Cross / XXX-Cross y Optimal Cross (cuando la cruz iguala el STM óptimo) a los comentarios. Conserva tus notas.',
+				'スキップ（OLL/PLL/LL/CMLL/LSE/ZBLL Skip）、X-Cross / XX-Cross / XXX-Cross、最適クロス（最短STM手数と一致）のタグをコメントに自動追記します。手動メモは保持されます。'
+			)
 		);
 		kernel.regProp(
 			'kernel',
 			'cstppAutoTag',
 			0,
-			isRu ? 'Авто-теги скипов, X-Cross и Optimal Cross' : 'Auto-tag skips, X-Cross & Optimal Cross',
+			L('Auto-tag skips, X-Cross & Optimal Cross', 'Авто-теги скипов, X-Cross и Optimal Cross', 'Auto-etiquetar skips, X-Cross y Optimal Cross', 'スキップ・X-Cross・最適クロス自動タグ'),
 			[true],
 			1
 		);
 		registerOptionHelp(
 			'cstppInspInTime',
-			isRu ? 'Добавлять инспекцию ко времени' : 'Include inspection in time',
-			isRu
-				? 'Добавляет фактическое время предынспекции к финальному времени сборки во всех режимах таймера (клавиатура, виртуальный куб, смарткуб, стакмат, Bluetooth-таймер).'
-				: 'Adds the elapsed pre-solve inspection time to the final recorded solve time across all timer modes (keyboard, virtual cube, smartcube, Stackmat, Bluetooth timer).'
+			L('Include inspection in time', 'Добавлять инспекцию ко времени', 'Incluir inspección en el tiempo', 'インスペクションをタイムに含める'),
+			L(
+				'Adds the elapsed pre-solve inspection time to the final recorded solve time across all timer modes (keyboard, virtual cube, smartcube, Stackmat, Bluetooth timer).',
+				'Добавляет фактическое время предынспекции к финальному времени сборки во всех режимах таймера (клавиатура, виртуальный куб, смарткуб, стакмат, Bluetooth-таймер).',
+				'Suma el tiempo real de inspección previa al tiempo final registrado en todos los modos de temporizador (teclado, cubo virtual, smartcube, Stackmat, temporizador Bluetooth).',
+				'すべてのタイマーモード（キーボード、バーチャルキューブ、スマートキューブ、スタックマット、Bluetoothタイマー）で、ソルブ前のインスペクション経過時間を最終タイムに加算します。'
+			)
 		);
 		kernel.regProp(
 			'kernel',
 			'cstppInspInTime',
 			0,
-			isRu ? 'Добавлять инспекцию ко времени' : 'Include inspection in time',
+			L('Include inspection in time', 'Добавлять инспекцию ко времени', 'Incluir inspección en el tiempo', 'インスペクションをタイムに含める'),
 			[false],
 			1
 		);
@@ -1177,7 +1392,12 @@
 		'giiScrSound', 'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
 	];
 	var CUSTOM_VRCMP_SET = { beginner: 1, zz: 1, zzline: 1, '3bld': 1 };
-	var CUSTOM_SCRTYPE_SET = { crossprac: 1, xcrossprac: 1, f2lprac: 1, weakalg: 1, algdrill: 1 };
+	var CUSTOM_SCRTYPE_SET = {
+		crossprac: 1, xcrossprac: 1, xxcrossprac: 1, f2lprac: 1,
+		eolineprac: 1, eocrossprac: 1, zzf2lprac: 1,
+		fbprac: 1, f2bprac: 1, sbprac: 1,
+		daisyprac: 1, flayerprac: 1
+	};
 
 	function sanitizePropsForVanilla() {
 		if (typeof localStorage === 'undefined') return;
@@ -1309,7 +1529,6 @@
 			v: 1,
 			version: CSTPP.version,
 			vcube: snap.vcube,
-			drill: snap.drill,
 			tools: snap.tools,
 			props: collectExtensionProps()
 		}];
@@ -1336,10 +1555,6 @@
 		}
 		if (st && st.vcube && typeof st.vcube === 'object') {
 			mergeIncoming({ vcube: st.vcube });
-			changedCfg = true;
-		}
-		if (st && st.drill && typeof st.drill === 'object') {
-			mergeIncoming({ drill: st.drill });
 			changedCfg = true;
 		}
 		if (st && st.tools && typeof st.tools === 'object') {
@@ -1417,19 +1632,21 @@
 		CSTPP._gyroExportHookInstalled = true;
 
 		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
-			var isRuExp = isRuLocale();
 			registerOptionHelp(
 				'cstppExpGyro',
-				isRuExp ? 'Экспорт записей гироскопа' : 'Export gyroscope recordings',
-				isRuExp
-					? 'Включает в экспорт/синхронизацию csTimer компактные записи гироскопа (v3). Настройки расширения и время инспекции экспортируются всегда и совместимы с обычным csTimer.'
-					: 'Includes compact v3 gyroscope recordings in csTimer Export & Cloud Sync. Extension settings and inspection times are always exported and remain compatible with vanilla csTimer.'
+				L('Export gyroscope recordings', 'Экспорт записей гироскопа', 'Exportar grabaciones de giroscopio', 'ジャイロ記録をエクスポート'),
+				L(
+					'Includes compact v3 gyroscope recordings in csTimer Export & Cloud Sync. Extension settings and inspection times are always exported and remain compatible with vanilla csTimer.',
+					'Включает в экспорт/синхронизацию csTimer компактные записи гироскопа (v3). Настройки расширения и время инспекции экспортируются всегда и совместимы с обычным csTimer.',
+					'Incluye grabaciones compactas de giroscopio v3 en la exportación y sincronización en la nube de csTimer. Los ajustes de la extensión y tiempos de inspección se exportan siempre y son compatibles con csTimer original.',
+					'csTimerのエクスポートとクラウド同期にコンパクトなv3ジャイロ記録を含めます。拡張機能の設定とインスペクション時間は常にエクスポートされ、通常のcsTimerとも互換性があります。'
+				)
 			);
 			kernel.regProp(
 				'kernel',
 				'cstppExpGyro',
 				0,
-				isRuExp ? 'Включать записи гироскопа в экспорт' : 'Include gyroscope recordings in Export',
+				L('Include gyroscope recordings in Export', 'Включать записи гироскопа в экспорт', 'Incluir grabaciones de giroscopio al exportar', 'エクスポートにジャイロ記録を含める'),
 				[true]
 			);
 		}
@@ -1469,15 +1686,23 @@
 			var origExportAll = storage.exportAll;
 			storage.exportAll = function () {
 				sanitizePropsForVanilla();
-				return Promise.resolve(origExportAll.apply(this, arguments)).then(function (exportObj) {
+				var self = this;
+				var args = arguments;
+				return waitForBridgeHydration(1200).then(function () {
+					return origExportAll.apply(self, args);
+				}).then(function (exportObj) {
 					if (exportObj && typeof exportObj === 'object') {
-						// Always include full extension settings & inspection times under session_* Arrays
+						// Always include full extension settings, recon edits & inspection times under session_* Arrays
 						// so File Export, Google Drive, csTimer Server/WCA sliced sync, AND vanilla csTimer (extension OFF)
 						// all remain 100% compatible!
 						exportObj['session_cstpp_state'] = exportExtensionStateEntry();
 						var inspEntries = exportAllInspEntries();
 						if (inspEntries.length > 0) {
 							exportObj['session_cstpp_insp'] = inspEntries;
+						}
+						var reconEntries = exportAllReconEdits();
+						if (reconEntries.length > 0) {
+							exportObj['session_cstpp_recon'] = reconEntries;
 						}
 						if (!kernel.getProp || kernel.getProp('cstppExpGyro', true)) {
 							var entries = exportAllGyroEntries();
@@ -1493,20 +1718,22 @@
 		if (typeof storage.importAll === 'function') {
 			var origImportAll = storage.importAll;
 			storage.importAll = function (obj) {
-				var gyroEntries = (obj && Array.isArray(obj['session_cstpp_gyro'])) ? obj['session_cstpp_gyro']
-					: ((obj && Array.isArray(obj['session_cstpro_gyro'])) ? obj['session_cstpro_gyro'] : null);
-				var inspEntries = (obj && Array.isArray(obj['session_cstpp_insp'])) ? obj['session_cstpp_insp']
-					: ((obj && Array.isArray(obj['session_cstpro_insp'])) ? obj['session_cstpro_insp'] : null);
+				var gyroEntries = normalizeEntryPairs(obj && (obj['session_cstpp_gyro'] || obj['session_cstpro_gyro']));
+				var inspEntries = normalizeEntryPairs(obj && (obj['session_cstpp_insp'] || obj['session_cstpro_insp']));
+				var reconEntries = normalizeEntryPairs(obj && obj['session_cstpp_recon']);
 				var cfgUpdated = applyImportedExtensionState(obj);
 
 				var tasks = [Promise.resolve(origImportAll.apply(this, arguments))];
 				if (cfgUpdated) {
 					tasks.push(saveConfigAsync(getConfigSnapshot()));
 				}
-				if (inspEntries && inspEntries.length > 0) {
+				if (inspEntries.length > 0) {
 					tasks.push(importInspEntries(inspEntries, true));
 				}
-				if (gyroEntries && gyroEntries.length > 0) {
+				if (reconEntries.length > 0) {
+					tasks.push(importReconEdits(reconEntries));
+				}
+				if (gyroEntries.length > 0) {
 					tasks.push(importGyroEntries(gyroEntries));
 				}
 				if (tasks.length === 1) return tasks[0];
@@ -1535,6 +1762,7 @@
 					loadedGyroCnt++;
 				}
 			}
+			markBridgeHydrated();
 			if (loadedGyroCnt > 0) emit('gyroStoreUpdated', loadedGyroCnt);
 		} else if (ev.data.type === 'insp_solves_loaded' && ev.data.data && ev.data.data.map) {
 			var inInsp = ev.data.data.map;
@@ -1547,7 +1775,19 @@
 				}
 			}
 			if (loadedInspCnt > 0) emit('inspStoreUpdated', loadedInspCnt);
-		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'config_saved' || ev.data.type === 'backup_saved' || ev.data.type === 'backups_loaded') &&
+		} else if (ev.data.type === 'recon_edits_loaded' && ev.data.data && ev.data.data.map) {
+			var inRecon = ev.data.data.map;
+			var loadedReconCnt = 0;
+			for (var rk in inRecon) {
+				if (Object.prototype.hasOwnProperty.call(inRecon, rk) && inRecon[rk] && Array.isArray(inRecon[rk].moves) && !reconEditStore[rk]) {
+					reconEditStore[rk] = inRecon[rk];
+					var rSep = rk.indexOf('||');
+					if (rSep >= 0) reconEditBySolSig[rk.slice(rSep + 2)] = inRecon[rk];
+					loadedReconCnt++;
+				}
+			}
+			if (loadedReconCnt > 0) emit('reconEditUpdated', loadedReconCnt);
+		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'recon_batch_saved' || ev.data.type === 'config_saved' || ev.data.type === 'backup_saved' || ev.data.type === 'backups_loaded') &&
 			ev.data.data && ev.data.data.reqId) {
 			var fn = pendingBatchResolvers[ev.data.data.reqId];
 			if (fn) fn(ev.data.data);
@@ -1927,7 +2167,7 @@
 			if (!txt) return false;
 			var okMsg = (typeof LGHINT_SCRCOPY !== 'undefined' && LGHINT_SCRCOPY)
 				? LGHINT_SCRCOPY
-				: (isRuLocale() ? 'Скрамбл скопирован' : 'Scramble copied');
+				: L('Scramble copied', 'Скрамбл скопирован', 'Mezcla copiada', 'スクランブルをコピーしました');
 			var notifyCopied = function () {
 				try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(25); } catch (e) {}
 				if (typeof logohint !== 'undefined' && logohint.push) logohint.push(okMsg);
@@ -2103,25 +2343,30 @@
 		});
 
 		if (typeof kernel.regProp === 'function') {
-			var isRuScr = isRuLocale();
 			registerOptionHelp(
 				'cstppPartScr',
-				isRuScr ? 'Частичный скрамбл' : 'Partial scramble',
-				isRuScr
-					? 'При наведении на ход скрамбла (на ПК) или одиночном тапе (на телефоне) показывает состояние куба до этого хода в Draw Scramble. Удержание 1с на телефоне копирует весь скрамбл.'
-					: 'Hovering a scramble move (desktop) or tapping once (mobile) previews the cube state up to that move in Draw Scramble. Holding 1s on mobile copies the full scramble.'
+				L('Partial scramble', 'Частичный скрамбл', 'Mezcla parcial', '部分スクランブル'),
+				L(
+					'Hovering a scramble move (desktop) or tapping once (mobile) previews the cube state up to that move in Draw Scramble. Holding 1s on mobile copies the full scramble.',
+					'При наведении на ход скрамбла (на ПК) или одиночном тапе (на телефоне) показывает состояние куба до этого хода в Draw Scramble. Удержание 1с на телефоне копирует весь скрамбл.',
+					'Pasar el cursor (PC) o tocar un giro (móvil) previsualiza el estado del cubo hasta ese giro en Draw Scramble. Mantener 1s en móvil copia la mezcla completa.',
+					'PCでホバーまたはスマホで1回タップすると、その手までのキューブ状態をDraw Scrambleに表示します。スマホで1秒長押しすると全スクランブルをコピーします。'
+				)
 			);
 			kernel.regProp(
 				'scramble',
 				'cstppPartScr',
 				1,
-				isRuScr ? 'Частичный скрамбл (наведение → Draw Scramble)' : 'Partial scramble (hover → Draw Scramble)',
+				L('Partial scramble (hover → Draw Scramble)', 'Частичный скрамбл (наведение → Draw Scramble)', 'Mezcla parcial (cursor → Draw Scramble)', '部分スクランブル（ホバー → Draw Scramble）'),
 				[
 					'1',
 					['1', '5', '10', '15', '0'],
-					isRuScr
-						? ['По 1 ходу', 'По 5 ходов', 'По 10 ходов', 'По 15 ходов', 'Выкл']
-						: ['Per move (1)', '5 moves', '10 moves', '15 moves', 'Off']
+					L(
+						['Per move (1)', '5 moves', '10 moves', '15 moves', 'Off'],
+						['По 1 ходу', 'По 5 ходов', 'По 10 ходов', 'По 15 ходов', 'Выкл'],
+						['Por giro (1)', '5 giros', '10 giros', '15 giros', 'Desactivado'],
+						['1手ごと', '5手ごと', '10手ごと', '15手ごと', 'オフ']
+					)
 				],
 				1
 			);
@@ -2442,15 +2687,17 @@
 
 		// Register 3.2 SmartCube Scramble Sound option (vrc)
 		if (typeof kernel !== 'undefined' && kernel.regProp) {
-			var isRuSS = isRuLocale();
 			registerOptionHelp(
 				'giiScrSound',
-				isRuSS ? 'Звук скрамбла смарткуба' : 'SmartCube scramble sound',
-				isRuSS
-					? 'Издаёт тихий низкий сигнал при ошибочном ходе во время скрамбла смарткуба и мягкий высокий сигнал, когда куб полностью заскрэмблен.'
-					: 'Plays a soft low beep on a wrong move while scrambling a SmartCube, and a gentle chime once the cube is fully scrambled.'
+				L('SmartCube scramble sound', 'Звук скрамбла смарткуба', 'Sonido de mezcla SmartCube', 'スマートキューブ スクランブル音'),
+				L(
+					'Plays a soft low beep on a wrong move while scrambling a SmartCube, and a gentle chime once the cube is fully scrambled.',
+					'Издаёт тихий низкий сигнал при ошибочном ходе во время скрамбла смарткуба и мягкий высокий сигнал, когда куб полностью заскрэмблен.',
+					'Emite un tono grave suave al hacer un giro erróneo al mezclar un SmartCube, y un sonido agudo suave al completar la mezcla.',
+					'スマートキューブのスクランブル中に誤った手を回すと低いビープ音を鳴らし、スクランブル完了時に柔らかなチャイム音を鳴らします。'
+				)
 			);
-			kernel.regProp('vrc', 'giiScrSound', 0, isRuSS ? 'Звук скрамбла смарткуба' : 'SmartCube scramble sound', [false], 1);
+			kernel.regProp('vrc', 'giiScrSound', 0, L('SmartCube scramble sound', 'Звук скрамбла смарткуба', 'Sonido de mezcla SmartCube', 'スマートキューブ スクランブル音'), [false], 1);
 		}
 		var lastScrWasComplete = false;
 		var lastScrWasWrong = false;
@@ -2554,6 +2801,7 @@
 			level: (conn && cubeBatState.level > 0) ? cubeBatState.level : null,
 			name: conn ? cubeBatState.name : '',
 			isRu: isRuLocale(),
+			locale: getLocale(),
 			version: CSTPP.version,
 			theme: onCs ? getCsTimerThemeColors() : null
 		};
@@ -2961,7 +3209,6 @@
 	}
 
 	function openBackupsDialog() {
-		var isRu = isRuLocale();
 		var box = document.createElement('div');
 		box.className = 'cstpp-backups-dlg';
 
@@ -2969,7 +3216,7 @@
 		topBar.className = 'cstpp-backups-bar';
 		var btnNow = document.createElement('button');
 		btnNow.type = 'button';
-		btnNow.textContent = isRu ? '+ Создать бэкап сейчас' : '+ Backup now';
+		btnNow.textContent = L('+ Backup now', '+ Создать бэкап сейчас', '+ Crear copia ahora', '+ 今すぐバックアップ');
 		topBar.appendChild(btnNow);
 		var statusSp = document.createElement('span');
 		statusSp.className = 'cstpp-backups-status';
@@ -2985,7 +3232,7 @@
 			if (!snaps || !snaps.length) {
 				var emp = document.createElement('div');
 				emp.className = 'cstpp-backups-empty';
-				emp.textContent = isRu ? 'Локальных бэкапов пока нет.' : 'No local backups yet.';
+				emp.textContent = L('No local backups yet.', 'Локальных бэкапов пока нет.', 'Aún no hay copias locales.', 'ローカルバックアップはまだありません。');
 				listDiv.appendChild(emp);
 				return;
 			}
@@ -2997,30 +3244,35 @@
 					var dateStr = isNaN(dt.getTime()) ? '-' : dt.toLocaleString();
 					var meta = document.createElement('span');
 					meta.className = 'cstpp-backups-meta';
-					meta.textContent = dateStr + ' · ' + (sn.solves || 0) + (isRu ? ' сб.' : ' solves') + ' (' + (sn.reason === 'manual' ? (isRu ? 'ручн.' : 'manual') : 'auto') + ')';
+					var reasonLbl = sn.reason === 'manual' ? L('manual', 'ручн.', 'manual', '手動') : L('auto', 'авто', 'auto', '自動');
+					meta.textContent = dateStr + ' · ' + (sn.solves || 0) + L(' solves', ' сб.', ' resol.', ' ソルブ') + ' (' + reasonLbl + ')';
 					row.appendChild(meta);
 
 					var bRest = document.createElement('button');
 					bRest.type = 'button';
-					bRest.textContent = isRu ? 'Восстановить' : 'Restore';
+					bRest.textContent = L('Restore', 'Восстановить', 'Restaurar', '復元');
 					bRest.addEventListener('click', function () {
-						var msg = isRu
-							? 'Восстановить этот бэкап (' + (sn.solves || 0) + ' сборок) и перезагрузить страницу?'
-							: 'Restore this backup (' + (sn.solves || 0) + ' solves) and reload the page?';
+						var nSol = sn.solves || 0;
+						var msg = L(
+							'Restore this backup (' + nSol + ' solves) and reload the page?',
+							'Восстановить этот бэкап (' + nSol + ' сборок) и перезагрузить страницу?',
+							'¿Restaurar esta copia (' + nSol + ' resoluciones) y recargar la página?',
+							'このバックアップ（' + nSol + ' ソルブ）を復元してページを再読み込みしますか？'
+						);
 						if (typeof confirm === 'function' && !confirm(msg)) return;
 						bRest.disabled = true;
 						restoreBackupSnapshot(sn).then(function (ok) {
 							if (ok && typeof location !== 'undefined' && location.reload) location.reload();
 							else {
 								bRest.disabled = false;
-								statusSp.textContent = isRu ? 'Ошибка восстановления' : 'Restore failed';
+								statusSp.textContent = L('Restore failed', 'Ошибка восстановления', 'Error al restaurar', '復元に失敗しました');
 							}
 						});
 					});
 					var bDel = document.createElement('button');
 					bDel.type = 'button';
 					bDel.textContent = '✕';
-					bDel.title = isRu ? 'Удалить' : 'Delete';
+					bDel.title = L('Delete', 'Удалить', 'Eliminar', '削除');
 					bDel.addEventListener('click', function () {
 						deleteBackupSnapshot(sn.id).then(renderList);
 					});
@@ -3033,10 +3285,10 @@
 
 		btnNow.addEventListener('click', function () {
 			btnNow.disabled = true;
-			statusSp.textContent = isRu ? 'Сохранение…' : 'Saving…';
+			statusSp.textContent = L('Saving…', 'Сохранение…', 'Guardando…', '保存中…');
 			createBackupSnapshot('manual').then(function () {
 				btnNow.disabled = false;
-				statusSp.textContent = isRu ? '✓ Сохранено' : '✓ Saved';
+				statusSp.textContent = L('✓ Saved', '✓ Сохранено', '✓ Guardado', '✓ 保存しました');
 				listBackupSnapshots().then(renderList);
 			});
 		});
@@ -3045,7 +3297,7 @@
 
 		if (typeof kernel !== 'undefined' && typeof kernel.showDialog === 'function') {
 			var $c = (typeof $ === 'function') ? $(box) : box;
-			kernel.showDialog([$c, $.noop, $.noop], 'cstpp_backups', isRu ? 'Локальные бэкапы csTimer++' : 'csTimer++ Local Backups');
+			kernel.showDialog([$c, $.noop, $.noop, $.noop], 'cstpp_backups', L('csTimer++ Local Backups', 'Локальные бэкапы csTimer++', 'Copias locales de csTimer++', 'csTimer++ ローカルバックアップ'));
 		}
 	}
 
@@ -3057,14 +3309,13 @@
 		if (!autoCb) return;
 		var anchorRow = autoCb.closest ? autoCb.closest('tr') : null;
 		if (!anchorRow || !anchorRow.parentNode) return;
-		var isRu = isRuLocale();
 		var tr = document.createElement('tr');
 		tr.className = 'cstpp-backups-opt-row';
 		var td1 = document.createElement('td');
 		td1.colSpan = 2;
 		var btn = document.createElement('input');
 		btn.type = 'button';
-		btn.value = isRu ? 'Управление локальными бэкапами…' : 'Manage Local Backups…';
+		btn.value = L('Manage Local Backups…', 'Управление локальными бэкапами…', 'Gestionar copias locales…', 'ローカルバックアップを管理…');
 		btn.addEventListener('click', openBackupsDialog);
 		td1.appendChild(btn);
 		var helpSpan = document.createElement('span');
@@ -3091,41 +3342,52 @@
 	function installMetronomeAndBackups() {
 		if (CSTPP._metroBackupInstalled) return;
 		CSTPP._metroBackupInstalled = true;
-		var isRu = isRuLocale();
 
 		if (typeof kernel !== 'undefined' && kernel.regProp) {
 			registerOptionHelp(
 				'cstppMetronome',
-				isRu ? 'TPS-метроном (Lookahead)' : 'TPS metronome (Lookahead)',
-				isRu
-					? 'Воспроизводит оффлайн-метроном во время сборки с заданной частотой ходов в секунду для тренировки плавного lookahead и повышения Fluency %.'
-					: 'Plays an offline WebAudio metronome during solves at your target TPS to train smooth lookahead and raise Fluency %.'
+				L('TPS metronome (Lookahead)', 'TPS-метроном (Lookahead)', 'Metrónomo TPS (Lookahead)', 'TPSメトロノーム（先読み練習）'),
+				L(
+					'Plays an offline WebAudio metronome during solves at your target TPS to train smooth lookahead and raise Fluency %.',
+					'Воспроизводит оффлайн-метроном во время сборки с заданной частотой ходов в секунду для тренировки плавного lookahead и повышения Fluency %.',
+					'Reproduce un metrónomo WebAudio sin conexión durante las resoluciones a tu TPS objetivo para entrenar el lookahead y aumentar tu Fluency %.',
+					'ソルブ中に指定TPSでオフラインWebAudioメトロノームを鳴らし、滑らかな先読み（ルックアヘッド）とFluency %向上をトレーニングします。'
+				)
 			);
 			registerOptionHelp(
 				'cstppMetronomeTps',
-				isRu ? 'Скорость метронома (TPS)' : 'Metronome speed (TPS)',
-				isRu
-					? 'Частота ударов метронома в ходах в секунду (от 1 до 12 TPS, по умолчанию 4).'
-					: 'Metronome beat rate in turns per second (1 to 12 TPS, default 4).'
+				L('Metronome speed (TPS)', 'Скорость метронома (TPS)', 'Velocidad del metrónomo (TPS)', 'メトロノーム速度 (TPS)'),
+				L(
+					'Metronome beat rate in turns per second (1 to 12 TPS, default 4).',
+					'Частота ударов метронома в ходах в секунду (от 1 до 12 TPS, по умолчанию 4).',
+					'Ritmo del metrónomo en giros por segundo (de 1 a 12 TPS, por defecto 4).',
+					'1秒あたりのメトロノーム拍数（1〜12 TPS、初期値4）。'
+				)
 			);
 			registerOptionHelp(
 				'cstppAutoBackup',
-				isRu ? 'Авто-бэкапы сессий' : 'Auto session backups',
-				isRu
-					? 'Периодически сохраняет сжатые локальные снапшоты ваших сессий (до 5 последних) в хранилище расширения для защиты от сброса кэша браузера.'
-					: 'Periodically saves compressed local session snapshots (up to 5 latest) in extension storage to protect against accidental browser cache resets.'
+				L('Auto session backups', 'Авто-бэкапы сессий', 'Copias automáticas de sesión', 'セッション自動バックアップ'),
+				L(
+					'Periodically saves compressed local session snapshots (up to 5 latest) in extension storage to protect against accidental browser cache resets.',
+					'Периодически сохраняет сжатые локальные снапшоты ваших сессий (до 5 последних) в хранилище расширения для защиты от сброса кэша браузера.',
+					'Guarda periódicamente copias locales comprimidas de tus sesiones (hasta las 5 últimas) en el almacenamiento de la extensión para protegerlas contra borrados de caché.',
+					'ブラウザのキャッシュ消去に備え、圧縮されたローカルセッションのスナップショット（最大5件）を拡張機能ストレージに自動保存します。'
+				)
 			);
 			registerOptionHelp(
 				'cstppBackupsBtn',
-				isRu ? 'Управление локальными бэкапами' : 'Manage local backups',
-				isRu
-					? 'Открывает список сохранённых локальных снапшотов csTimer++: можно создать бэкап вручную или восстановить любой прошлый снапшот в один клик.'
-					: 'Opens your saved csTimer++ local snapshots to create a manual backup or restore any previous snapshot in one click.'
+				L('Manage local backups', 'Управление локальными бэкапами', 'Gestionar copias locales', 'ローカルバックアップを管理'),
+				L(
+					'Opens your saved csTimer++ local snapshots to create a manual backup or restore any previous snapshot in one click.',
+					'Открывает список сохранённых локальных снапшотов csTimer++: можно создать бэкап вручную или восстановить любой прошлый снапшот в один клик.',
+					'Abre tus copias locales guardadas de csTimer++ para crear una copia manual o restaurar cualquier copia anterior con un clic.',
+					'保存済みのcsTimer++ローカルスナップショット一覧を開き、手動バックアップの作成やワンクリック復元を行えます。'
+				)
 			);
 
-			kernel.regProp('timer', 'cstppMetronome', 0, isRu ? 'TPS-метроном (Lookahead)' : 'TPS metronome (Lookahead)', [false], 1);
-			kernel.regProp('timer', 'cstppMetronomeTps', 2, isRu ? 'Скорость метронома (TPS)' : 'Metronome speed (TPS)', [4, 1, 12], 1);
-			kernel.regProp('kernel', 'cstppAutoBackup', 0, isRu ? 'Авто-бэкапы сессий' : 'Auto session backups', [true], 1);
+			kernel.regProp('timer', 'cstppMetronome', 0, L('TPS metronome (Lookahead)', 'TPS-метроном (Lookahead)', 'Metrónomo TPS (Lookahead)', 'TPSメトロノーム（先読み練習）'), [false], 1);
+			kernel.regProp('timer', 'cstppMetronomeTps', 2, L('Metronome speed (TPS)', 'Скорость метронома (TPS)', 'Velocidad del metrónomo (TPS)', 'メトロノーム速度 (TPS)'), [4, 1, 12], 1);
+			kernel.regProp('kernel', 'cstppAutoBackup', 0, L('Auto session backups', 'Авто-бэкапы сессий', 'Copias automáticas de sesión', 'セッション自動バックアップ'), [true], 1);
 		}
 
 		if (typeof kernel !== 'undefined' && kernel.regListener) {
@@ -3180,7 +3442,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.2.1',
+		version: '1.3.0',
 		metronome: {
 			start: startMetronome,
 			stop: stopMetronome,
@@ -3205,6 +3467,8 @@
 			mixRgb: mixRgb,
 			rgbLum: rgbLum
 		},
+		getLocale: getLocale,
+		L: L,
 		isRuLocale: isRuLocale,
 		getSolvingMethod: getSolvingMethod,
 		getCustomInspectionSec: getCustomInspectionSec,
@@ -3228,6 +3492,11 @@
 		getSolveGyro: getSolveGyro,
 		exportAllGyroEntries: exportAllGyroEntries,
 		importGyroEntries: importGyroEntries,
+		saveReconEdit: saveReconEdit,
+		getReconEdit: getReconEdit,
+		deleteReconEdit: deleteReconEdit,
+		exportAllReconEdits: exportAllReconEdits,
+		importReconEdits: importReconEdits,
 		saveSolveInsp: saveSolveInsp,
 		getSolveInsp: getSolveInsp,
 		setPendingInspectionMs: setPendingInspectionMs,

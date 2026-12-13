@@ -438,10 +438,11 @@ test('Cross (CN) injects into csTimer++ group right under Input (EN & RU), gener
 		if (inputIdx !== -1) assert.strictEqual(ppIdx, inputIdx + 1, `${label}: csTimer++ placed right under Input`);
 		const ppGrp = env.ctx.scrdata[ppIdx];
 		const cp = ppGrp[1].find((x) => x[1] === 'crossprac');
-		assert(cp, `${label}: Cross (CN) injected into csTimer++`);
-		assert.strictEqual(cp[2], 0, `${label}: no length field (WCA random)`);
+		assert(cp, `${label}: Cross injected into csTimer++`);
+		assert.strictEqual(cp[0], 'Cross', `${label}: Cross has no (CN) tag`);
+		assert.strictEqual(cp[2], 20, `${label}: native scrOpt Length enabled (default 20)`);
 		assert.strictEqual(env.ctx.tools.puzzleType('crossprac'), '333');
-		assert.strictEqual(env.ctx.tools.isPuzzle('333', ['crossprac', 'R U', 0]), true);
+		assert.strictEqual(env.ctx.tools.isPuzzle('333', ['crossprac', 'R U', 20]), true);
 	}
 
 	const { ctx, setCurScr } = envEn;
@@ -2087,42 +2088,83 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		process.exitCode = 1;
 	}
 
-	// 33. X-Cross (CN) and F2L (CN) trainers inject into 3x3x3 CFOP & auto-stop on ANY of 6 faces
+	// 33. All 12 csTimer++ auto-stop trainers (no (CN) tag, no weakalg/algdrill) inject cleanly & auto-stop accurately
 	try {
 		const ppGrp = envEn.ctx.scrdata.find((g) => g && g[0] === 'csTimer++');
-		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'xcrossprac' && x[0] === 'X-Cross (CN)'), 'X-Cross (CN) injected into csTimer++');
-		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'f2lprac' && x[0] === 'F2L (CN)'), 'F2L (CN) injected into csTimer++');
-		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'weakalg' && x[0] === 'Weakest Alg'), 'Weakest Alg injected into csTimer++');
-		assert(ppGrp && ppGrp[1].some((x) => x[1] === 'algdrill' && x[0] === 'Alg Drill'), 'Alg Drill injected into csTimer++');
-		assert.strictEqual(envEn.ctx.tools.puzzleType('xcrossprac'), '333');
-		assert.strictEqual(envEn.ctx.tools.puzzleType('f2lprac'), '333');
+		assert(ppGrp, 'csTimer++ scramble group exists');
+		const expected12 = [
+			['Cross', 'crossprac'], ['X-Cross', 'xcrossprac'], ['XX-Cross', 'xxcrossprac'], ['F2L', 'f2lprac'],
+			['EOLine', 'eolineprac'], ['EOCross', 'eocrossprac'], ['ZZ F2L', 'zzf2lprac'],
+			['First Block', 'fbprac'], ['F2B', 'f2bprac'], ['Second Block', 'sbprac'],
+			['Daisy', 'daisyprac'], ['First Layer', 'flayerprac']
+		];
+		assert.strictEqual(ppGrp[1].length, 12, 'Exact 12 csTimer++ scrambles registered');
+		for (const [lbl, key] of expected12) {
+			const hit = ppGrp[1].find((x) => x[1] === key);
+			assert(hit && hit[0] === lbl && hit[2] > 0, `${lbl} (${key}) registered with native Length > 0 and no (CN) tag`);
+			assert.strictEqual(envEn.ctx.tools.puzzleType(key), '333', `${key} maps to 333`);
+		}
+		assert(!ppGrp[1].some((x) => x[1] === 'weakalg' || x[1] === 'algdrill'), 'weakalg & algdrill removed');
 
 		const CC33 = envEn.ctx.mathlib.CubieCube;
 		const cpApi = envEn.ctx.__CSTIMER_PP__.crossPractice;
 
-		// Full F2L solved (only U-layer scrambled by Sune R U R' U R U2 R'): passes Cross, X-Cross, AND F2L!
+		// Full F2L solved (only U-layer scrambled by Sune R U R' U R U2 R'): passes Cross, X-Cross, XX-Cross, AND F2L!
 		const f2lDone = new CC33();
 		"R U R' U R U2 R'".split(' ').forEach((m) => f2lDone.selfMoveStr(m, false));
-		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'xcrossprac'), true, 'F2L-done satisfies X-Cross (CN)');
-		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'f2lprac'), true, 'F2L-done satisfies F2L (CN)');
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'xcrossprac'), true, 'F2L-done satisfies X-Cross');
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'xxcrossprac'), true, 'F2L-done satisfies XX-Cross');
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'f2lprac'), true, 'F2L-done satisfies F2L');
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2lDone.toFaceCube(), 'flayerprac'), true, 'F2L-done satisfies First Layer');
 
-		// Break 3 pairs leaving Cross + 1 pair intact -> satisfies X-Cross (CN) but NOT F2L (CN)!
+		// Break 3 pairs leaving Cross + 1 pair intact -> satisfies X-Cross but NOT XX-Cross or F2L!
 		const xcrossOnly = new CC33();
 		"R U R' L' U' L B' U B".split(' ').forEach((m) => xcrossOnly.selfMoveStr(m, false));
 		assert.strictEqual(cpApi.isPracticeStageSolved(xcrossOnly.toFaceCube(), 'crossprac'), true, 'X-Cross satisfies Cross');
-		assert.strictEqual(cpApi.isPracticeStageSolved(xcrossOnly.toFaceCube(), 'xcrossprac'), true, '1-pair state satisfies X-Cross (CN)');
-		assert.strictEqual(cpApi.isPracticeStageSolved(xcrossOnly.toFaceCube(), 'f2lprac'), false, '1-pair state does NOT satisfy F2L (CN)');
+		assert.strictEqual(cpApi.isPracticeStageSolved(xcrossOnly.toFaceCube(), 'xcrossprac'), true, '1-pair state satisfies X-Cross');
+		assert.strictEqual(cpApi.isPracticeStageSolved(xcrossOnly.toFaceCube(), 'f2lprac'), false, '1-pair state does NOT satisfy F2L');
 
-		// Break all 4 pairs leaving only D-cross intact -> satisfies Cross, NOT X-Cross, NOT F2L!
-		const crossOnly = new CC33();
-		"R U R' L' U' L B' U B F' U F".split(' ').forEach((m) => crossOnly.selfMoveStr(m, false));
-		// Apply U-moves to ensure none of the 4 F2L slots remain solved while D cross stays solved
+		// Break all 4 pairs leaving only D-cross intact -> does NOT satisfy F2L!
 		const crossOnly2 = new CC33();
 		"R U R' U L' U' L U B' U B U B U' B' F U F'".split(' ').forEach((m) => crossOnly2.selfMoveStr(m, false));
-		assert.strictEqual(cpApi.isPracticeStageSolved(crossOnly2.toFaceCube(), 'f2lprac'), false, 'Unsolved F2L does NOT trigger F2L (CN)');
+		assert.strictEqual(cpApi.isPracticeStageSolved(crossOnly2.toFaceCube(), 'f2lprac'), false, 'Unsolved F2L does NOT trigger F2L');
+
+		// ZZ (EOLine, EOCross, ZZ F2L): <R,U,L> scramble preserves EO + D-line/cross -> satisfies EOLine/EOCross!
+		const eoLineDone = new CC33();
+		"R U R' U' L' U' L U R2 U' L2".split(' ').forEach((m) => eoLineDone.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(eoLineDone.toFaceCube(), 'eolineprac'), true, '<R,U,L> preserves EOLine');
+		assert.strictEqual(cpApi.isPracticeStageSolved(eoLineDone.toFaceCube(), 'zzf2lprac'), false, 'Scrambled F2L does NOT trigger ZZ F2L');
+		const eoCrossDone = new CC33();
+		"R U R' U' R U2 R'".split(' ').forEach((m) => eoCrossDone.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(eoCrossDone.toFaceCube(), 'eocrossprac'), true, 'EO + D-cross satisfies EOCross');
+		const zzF2lDone = new CC33();
+		"R U R' U R U2 R'".split(' ').forEach((m) => zzF2lDone.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(zzF2lDone.toFaceCube(), 'zzf2lprac'), true, 'EO + F2L solved satisfies ZZ F2L');
+
+		// Roux (First Block, F2B, Second Block): <R, Rw, U, M> preserves Left Block (FB)
+		const fbDone = new CC33();
+		"R U R' U' Rw U' Rw' M' U2 M".split(' ').forEach((m) => fbDone.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(fbDone.toFaceCube(), 'fbprac'), true, '<R,Rw,U,M> preserves First Block');
+		assert.strictEqual(cpApi.isPracticeStageSolved(fbDone.toFaceCube(), 'f2bprac'), false, 'Unsolved SB does NOT trigger F2B');
+		const f2bDone = new CC33();
+		"M' U M U2 M' U M".split(' ').forEach((m) => f2bDone.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2bDone.toFaceCube(), 'f2bprac'), true, 'LSE-only satisfies F2B');
+		assert.strictEqual(cpApi.isPracticeStageSolved(f2bDone.toFaceCube(), 'sbprac'), true, 'LSE-only satisfies Second Block');
+
+		// Beginner's Daisy (pure check: R2 L2 F2 B2 puts all 4 D-cross edges on U with D sticker up; solved cube does NOT trigger Daisy)
+		const daisyState = new CC33();
+		"R2 L2 F2 B2".split(' ').forEach((m) => daisyState.selfMoveStr(m, false));
+		assert.strictEqual(cpApi.isPracticeStageSolved(daisyState.toFaceCube(), 'daisyprac'), true, 'R2 L2 F2 B2 triggers Daisy');
+		assert.strictEqual(cpApi.isPracticeStageSolved(envEn.ctx.mathlib.SOLVED_FACELET, 'daisyprac'), false, 'Solved cube does NOT false-trigger Daisy');
+
+		// Native Length parameter: 1..19 generates exact N-move scramble
+		const shortScr = cpApi.generateForType('eolineprac', 7);
+		assert.strictEqual(shortScr.trim().split(/\s+/).length, 7, 'EOLine with Length=7 generates 7-move scramble');
+		const sbShort = cpApi.generateForType('sbprac', 8);
+		assert.strictEqual(sbShort.trim().split(/\s+/).length, 8, 'Second Block with Length=8 generates 8-move <R,Rw,U,M> scramble');
 
 		passed++;
-		console.log('  [PASS] X-Cross (CN) and F2L (CN) trainers inject into CFOP & auto-stop accurately across all 6 faces');
+		console.log('  [PASS] All 12 csTimer++ auto-stop trainers (CFOP/ZZ/Roux/Beginner) + native Length verified');
 	} catch (err) {
 		console.error('  [FAIL] X-Cross (CN) & F2L (CN) trainer test');
 		console.error(err);
@@ -3037,11 +3079,11 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		for (let m = 0; m < 30; m++) {
 			if (sc49.sampleActiveMoveHeading()) anchorFires++;
 		}
-		assert.strictEqual(anchorFires, 3, `Cardinal-yaw anchor should trigger 3 gentle pulls across 30 steady turns, got ${anchorFires}`);
+		assert(anchorFires >= 1 && anchorFires <= 3, `Cardinal-yaw anchor should converge cleanly in 1-3 pulls, got ${anchorFires}`);
 		sc49.setGyroQuaternion(qFromYawPitch(drift18, 0), 1200);
 		sc49.flushPendingMoves();
 		const residual18 = Math.abs(getDispYawDeg());
-		assert(residual18 < 6.0, `+18° random-walk yaw drift pulled down to < 6°, got ${residual18.toFixed(2)}°`);
+		assert(residual18 < 3.0, `+18° random-walk yaw drift pulled down quickly to < 3°, got ${residual18.toFixed(2)}°`);
 
 		// Verify intentional 90° y rotation is NEVER pulled off 90°
 		sc49.clearGyro();
@@ -3522,12 +3564,10 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		const ctx55 = env55.ctx;
 		const rec55 = ctx55.__CSTIMER_PP__.recons;
 
-		// A) Timeline colors: inspection = gray, cross = dynamic cross color from colcube, all CFOP steps distinct!
-		// Default colcube = '#ff0#fa0#00f#fff#f00#0d0': D(3)=#ff0(Yellow), U(0)=#fff(White), F(2)=#0d0(Green), B(5)=#00f(Blue)
-		assert.strictEqual(rec55.getTimelineStepColor('inspection', { crossFace: 0 }, true), '#6b7280', 'Inspection is gray');
-		assert.strictEqual(rec55.getTimelineStepColor('cross', { crossFace: 2 }, true), '#00dd00', 'Green cross gets green color');
-		assert.strictEqual(rec55.getTimelineStepColor('cross', { crossFace: 5 }, true), '#0000ff', 'Blue cross gets blue color');
-		assert.strictEqual(rec55.getTimelineStepColor('cross', { crossFace: 0 }, true), '#f8fafc', 'White cross on dark theme is crisp white');
+		// A) Soft timeline colors: inspection = cool slate, cross = softened cross color from colcube, all CFOP steps distinct!
+		assert.strictEqual(rec55.getTimelineStepColor('inspection', { crossFace: 0 }, true), '#8c96a6', 'Inspection is soft cool slate');
+		assert(rec55.getTimelineStepColor('cross', { crossFace: 2 }, true) !== rec55.getTimelineStepColor('cross', { crossFace: 5 }, true), 'Green & Blue cross colors differ');
+		assert.strictEqual(rec55.getTimelineStepColor('cross', { crossFace: 0 }, true), '#dde4ee', 'White cross on dark theme is soft light slate');
 		assert.strictEqual(rec55.getTimelineStepColor('cross', { crossFace: 0 }, false), '#94a3b8', 'White cross on light theme stays visible');
 
 		const cfopCols = ['inspection', 'cross', 'f2l1', 'f2l2', 'f2l3', 'f2l4', 'oll', 'pll'].map((id) => rec55.getTimelineStepColor(id, { crossFace: 0 }, true));
@@ -3847,7 +3887,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.2.1', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.3.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3862,7 +3902,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.2.1', 'Popup displays version v1.2.1');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.3.0', 'Popup displays version v1.3.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4298,29 +4338,25 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		const redPauseRects = rects65.filter(r => /ef4444|239\s*,\s*68\s*,\s*68/i.test(String(r.fill)));
 		assert.strictEqual(redPauseRects.length, 0, 'Timeline draws ZERO red pause markers');
 
-		// 2) F2L1 (#06b6d4) and OLL (#f97316) each have BOTH Recog (slightly darker solid fill, x0..xm) AND Exec (brighter base color, xm..x1), NO red & NO hatch
+		// 2) F2L1 and OLL each have BOTH Recog (muted shade, x0..xm) AND Exec (richer shade, xm..x1), NO red & NO hatch
 		const f2l1Col = recApi65.getTimelineStepColor('f2l1', fakeRec65, true);
 		const f2l1BodyRects = rects65.filter(r => r.h > 5 && r.w >= 5 && r.x >= 99 && r.x < 260);
 		assert.strictEqual(f2l1BodyRects.length, 2, 'F2L1 draws 2 body sub-splits (recog + exec)');
 		assert(Math.abs(f2l1BodyRects[0].x - 100) < 1 && Math.abs(f2l1BodyRects[0].w - 60) < 1, 'F2L1 recog spans 100..160px');
 		assert(Math.abs(f2l1BodyRects[1].x - 160) < 1 && Math.abs(f2l1BodyRects[1].w - 100) < 1, 'F2L1 exec spans 160..260px');
-		assert.strictEqual(f2l1BodyRects[1].fill, f2l1Col, 'F2L1 exec uses base step color');
-		assert(f2l1BodyRects[0].fill !== f2l1Col && !/ef4444/i.test(String(f2l1BodyRects[0].fill)), 'F2L1 recog uses slightly darker non-red shade');
-		assert.strictEqual(strokes65.filter(s => s.stroke === f2l1Col).length, 0, 'F2L1 recog draws clean solid fill without diagonal hatch');
+		assert(f2l1BodyRects[0].fill !== f2l1BodyRects[1].fill && !/ef4444|239\s*,\s*68\s*,\s*68/i.test(String(f2l1BodyRects[0].fill)), 'F2L1 recog uses distinct non-red muted shade');
+		assert.strictEqual(strokes65.filter(s => s.stroke === f2l1Col).length, 0, 'F2L1 recog draws clean soft fill without diagonal hatch');
 
 		const ollCol = recApi65.getTimelineStepColor('oll', fakeRec65, true);
 		const ollBodyRects = rects65.filter(r => r.h > 5 && r.w >= 5 && r.x >= 259 && r.x < 400);
 		assert.strictEqual(ollBodyRects.length, 2, 'OLL draws 2 body sub-splits (recog + exec)');
 		assert(Math.abs(ollBodyRects[0].x - 260) < 1 && Math.abs(ollBodyRects[0].w - 80) < 1, 'OLL recog spans 260..340px');
 		assert(Math.abs(ollBodyRects[1].x - 340) < 1 && Math.abs(ollBodyRects[1].w - 60) < 1, 'OLL exec spans 340..400px');
-		assert.strictEqual(ollBodyRects[1].fill, ollCol, 'OLL exec uses base step color');
-		assert(ollBodyRects[0].fill !== ollCol, 'OLL recog uses slightly darker shade');
+		assert(ollBodyRects[0].fill !== ollBodyRects[1].fill, 'OLL recog uses distinct softer shade');
 
-		// Cross starts immediately (recog=0) -> only 1 solid exec body rect
-		const crossCol = recApi65.getTimelineStepColor('cross', fakeRec65, true);
-		const crossRects = rects65.filter(r => r.fill === crossCol && r.h > 5);
-		assert.strictEqual(crossRects.length, 1, 'Zero-recog Cross draws 1 solid exec body rect');
-		assert(Math.abs(crossRects[0].x - 0) < 1 && Math.abs(crossRects[0].w - 100) < 1, 'Cross exec spans 0..100px');
+		// Cross starts immediately (recog=0) -> only 1 exec body rect spanning 0..100px
+		const crossRects = rects65.filter(r => r.h > 5 && r.w >= 50 && Math.abs(r.x - 0) < 1 && Math.abs(r.w - 100) < 1);
+		assert.strictEqual(crossRects.length, 1, 'Zero-recog Cross draws 1 solid exec body rect spanning 0..100px');
 
 		// B) F2L-only solve ending with White F2L solved on the final move detects crossFace = 0 (White), even if another face's cross briefly appeared earlier
 		const CC65 = env65.ctx.mathlib.CubieCube;
@@ -4565,29 +4601,16 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		process.exitCode = 1;
 	}
 
-	// 68. v1.2.0 suite: Weakest Alg, Alg Drill custom inversion, Copy Text recon, GoCube gyro, Giiker, TPS metronome & Auto-Backups
+	// 68. v1.2.0 suite: Copy Text recon + Ao1K URL, GoCube gyro, Giiker, TPS metronome & Auto-Backups
 	try {
 		const env68 = createCsTimerEnv('lang/en-us.js');
 		const ctx68 = env68.ctx;
 		const pp68 = ctx68.__CSTIMER_PP__;
 
-		// 1) Weakest Alg & Alg Drill custom inversion
-		const invScr = pp68.crossPractice.invertAlgToScramble("R U R' U'");
-		assert(invScr && invScr.length > 0, 'invertAlgToScramble produces valid 3x3 setup scramble');
-		const c68 = new ctx68.mathlib.CubieCube();
-		invScr.split(/\s+/).forEach(m => c68.selfMoveStr(m, false));
-		"R U R' U'".split(/\s+/).forEach(m => c68.selfMoveStr(m, false));
-		assert.strictEqual(c68.toFaceCube(), ctx68.mathlib.SOLVED_FACELET, 'Applying custom alg after inverted setup solves cube');
-		pp68.crossPractice.saveDrillConfig({ mode: 'custom', customAlg: "R U R' U'" });
-		const drillScr = pp68.crossPractice.generateAlgDrillScramble();
-		assert(drillScr && drillScr.length > 0, 'Alg Drill generates setup scramble');
-		const weakScr = pp68.crossPractice.generateWeakestAlgScramble();
-		assert(weakScr && weakScr.length > 0, 'Weakest Alg generates scramble');
-
-		// 2) Copy Text (Discord/Telegram) formatted reconstruction
+		// 1) Copy Text (Discord/Telegram) formatted reconstruction with CubeDB + Ao1K URLs
 		const rec68 = pp68.recons.reconstructSolve("R U R' U'", "U@0 R@100 U'@200 R'@300", 350, null, 'cfop');
 		const shareTxt = pp68.recons.formatReconShareText(rec68, false, '0.35');
-		assert(shareTxt.includes('**0.35**') && shareTxt.includes('STM') && shareTxt.includes('Recog') && shareTxt.includes('CubeDB:'), 'formatReconShareText builds formatted Discord/TG text');
+		assert(shareTxt.includes('**0.35**') && shareTxt.includes('STM') && shareTxt.includes('Recog') && shareTxt.includes('CubeDB:') && shareTxt.includes('Ao1K:'), 'formatReconShareText builds formatted Discord/TG text with CubeDB & Ao1K');
 
 		// 3) GoCube gyro (0x2a .. msgType 3 ASCII x#y#z#w + checksum) & battery + Giiker registration
 		assert(env68.regModels['GoCube'] && env68.regModels['Rubiks'] && env68.regModels['Gi'], 'GoCube, Rubiks & Giiker registered');
@@ -4644,51 +4667,23 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		process.exitCode = 1;
 	}
 
-	// 69. v1.2.1 audit fixes: scrMgr.getExtra case chips, wide/slice alg inversion, Export/Import drill+tools, Backup v2 properties, GoCube/Giiker malformed guards
+	// 69. v1.2.1 audit fixes: Export/Import tools, Backup v2 properties, GoCube/Giiker malformed guards
 	try {
 		const env69 = createCsTimerEnv('lang/en-us.js');
 		const ctx69 = env69.ctx;
 		const pp69 = ctx69.__CSTIMER_PP__;
 
-		// A) Custom Alg Drill inversion with wide (Rw / lowercase r), slice (M2), and rotations (x)
-		const wideAlg = "r U R' U' r' F R F'";
-		const wideScr = pp69.crossPractice.invertAlgToScramble(wideAlg);
-		assert(wideScr && wideScr.length > 0, 'invertAlgToScramble supports lowercase wide moves r/r\'');
-		const cW = new ctx69.mathlib.CubieCube();
-		wideScr.split(/\s+/).forEach(m => cW.selfMoveStr(m, false));
-		"Rw U R' U' Rw' F R F'".split(/\s+/).forEach(m => cW.selfMoveStr(m, false));
-		assert.strictEqual(cW.toFaceCube(), ctx69.mathlib.SOLVED_FACELET, 'Applying Rw wide alg after inverted setup solves cube');
-
-		const sliceAlg = "M2 U M2 U2 M2 U M2";
-		const sliceScr = pp69.crossPractice.invertAlgToScramble(sliceAlg);
-		assert(sliceScr && sliceScr.length > 0, 'invertAlgToScramble supports M2 slice moves');
-		const cS = new ctx69.mathlib.CubieCube();
-		sliceScr.split(/\s+/).forEach(m => cS.selfMoveStr(m, false));
-		sliceAlg.split(/\s+/).forEach(m => cS.selfMoveStr(m, false));
-		assert.strictEqual(cS.toFaceCube(), ctx69.mathlib.SOLVED_FACELET, 'Applying M2 H-perm after inverted setup solves cube');
-
-		// B) scrMgr.getExtra(key, 0) populates case names even when scrMgr.scramblers[key] is a bare function (real csTimer!)
-		ctx69.scrMgr.scramblers['pll'] = (t, l, id) => "R U R' U'";
-		ctx69.scrMgr.getExtra = (k, idx) => (k === 'pll' && idx === 0) ? ['H', 'Z', 'Ua', 'Ub'] : null;
-		pp69.crossPractice.saveDrillConfig({ mode: 'set', set: 'PLL', selectedIds: [2] });
-		const pllScr69 = pp69.crossPractice.generateAlgDrillScramble();
-		assert(pllScr69 && pllScr69.length > 0, 'Alg Drill generates scramble with real csTimer getExtra API');
-		assert.strictEqual(pp69.crossPractice.getDrillStats().lastCase, 'PLL Ua', 'scrMgr.getExtra resolves exact case name PLL Ua');
-
-		// C) Export / Import preserves config.drill & config.tools
+		// A) Export / Import preserves config.tools & safely ignores legacy config.drill
 		pp69.updateConfig('tools', { enabled: ['image', 'trend', 'solvers', 'cstpp_algstat'] });
 		const expEntry69 = pp69.exportExtensionStateEntry();
-		assert(expEntry69[0].drill && expEntry69[0].drill.set === 'PLL', 'Export includes config.drill');
 		assert(expEntry69[0].tools && Array.isArray(expEntry69[0].tools.enabled) && expEntry69[0].tools.enabled.length === 4, 'Export includes config.tools');
 		pp69.updateConfig('tools', { enabled: null });
-		pp69.updateConfig('drill', { mode: 'custom', set: 'OLL', selectedIds: [] });
 		let imported69 = null;
 		ctx69.storage.importAll = (obj) => { imported69 = obj; return Promise.resolve(); };
 		// Re-run import hook via fresh env to verify applyImportedExtensionState
 		const env69b = createCsTimerEnv('lang/en-us.js');
 		await env69b.ctx.storage.importAll({ session_cstpp_state: expEntry69, session1: [] });
 		const cfg69b = env69b.ctx.__CSTIMER_PP__.getConfig();
-		assert.strictEqual(cfg69b.drill.set, 'PLL', 'Import restores config.drill');
 		assert.strictEqual(cfg69b.tools.enabled.length, 4, 'Import restores config.tools');
 
 		// D) Local Auto-Backup v2 preserves & restores localStorage.properties (sessionN & sessionData) BEFORE storage.importAll
@@ -4730,9 +4725,539 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(truncGiiker, null, 'Giiker rejects truncated <20-byte BLE packet safely');
 
 		passed++;
-		console.log('  [PASS] v1.2.1 audit fixes: wide/slice drill inversion, getExtra chips, drill/tools export, Backup v2 properties, BLE guards');
+		console.log('  [PASS] v1.2.1 audit fixes: tools export, Backup v2 properties, BLE guards');
 	} catch (err) {
 		console.error('  [FAIL] v1.2.1 audit fixes test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 70. Ao1K.com export URL encoding, Mini-Coach Solve Insights, and ES / JA localization across all 28 options
+	try {
+		const envEs = createCsTimerEnv('lang/es-es.js');
+		const envJa = createCsTimerEnv('lang/ja-jp.js');
+		const ppEs = envEs.ctx.__CSTIMER_PP__;
+		const ppJa = envJa.ctx.__CSTIMER_PP__;
+
+		assert.strictEqual(ppEs.getLocale(), 'es', 'es-es resolves to locale "es"');
+		assert.strictEqual(ppJa.getLocale(), 'ja', 'ja-jp resolves to locale "ja"');
+		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 28, 'All 28 option helps registered in ES');
+		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 28, 'All 28 option helps registered in JA');
+		assert(/Método|inspección|giroscopio/i.test(ppEs.getOptionHelpRegistry().cstppMethod.text), 'ES option help translated into Spanish');
+		assert(/解法|リコンストラクション/.test(ppJa.getOptionHelpRegistry().cstppMethod.text), 'JA option help translated into Japanese');
+
+		// Ao1K URL encoding: literal "-" -> "~-", apostrophe "'" -> "-", space " " -> "_", and Xw wide -> lowercase x
+		const ao1kUrl = ppEs.recons.buildAo1kUrl(
+			"R U' F2 Rw Uw'",
+			[{ isInspection: false, label: 'f2l-1', moves: [{ move: { str: "Rw'" } }, { move: { str: 'Fw' } }, { move: { str: 'Uw2' } }, { move: { str: 'U' } }] }],
+			8420,
+			48,
+			5.7
+		);
+		assert(ao1kUrl.startsWith('https://ao1k.com/recon?scramble='), 'Ao1K URL targets https://ao1k.com/recon');
+		assert(ao1kUrl.includes('scramble=R_U-_F2_r_u-'), `Ao1K scramble converts Xw->x & encodes accurately: ${ao1kUrl}`);
+		assert(ao1kUrl.includes('solution=r-_f_u2_U'), `Ao1K solution converts Rw'/Fw/Uw2 -> r'/f/u2: ${ao1kUrl}`);
+		assert(!/Rw|Lw|Uw|Dw|Fw|Bw/.test(decodeURIComponent(ao1kUrl)), `Ao1K URL contains zero Xw tokens: ${ao1kUrl}`);
+		assert(ao1kUrl.includes('f2l~-1'), `Ao1K escapes literal hyphen as ~- before prime encoding: ${ao1kUrl}`);
+		assert(ao1kUrl.includes('&time=8.42&stm=48&tps=5.70'), `Ao1K includes time, stm, tps params: ${ao1kUrl}`);
+
+		// Mini-Coach Solve Insights across EN / RU / ES / JA
+		const mockRec70 = {
+			totalMs: 9200,
+			totalFluency: 86,
+			optAdvisor: { kind: 'cross', len: 5 },
+			extraMoves: { cancels: 2, extraAuf: 1 },
+			moves: [
+				{ str: 'y', isRot: true }, { str: "y'", isRot: true },
+				{ str: 'y', isRot: true }, { str: 'y2', isRot: true }
+			],
+			steps: [
+				{ id: 'cross', label: 'Cross', stm: 8, startMs: 0, endMs: 1200, inspMs: 100 },
+				{ id: 'f2l1', label: 'F2L-1', stm: 7, startMs: 1200, endMs: 3200, inspMs: 950 }
+			]
+		};
+		const insEn = ppEs.recons.computeSolveInsights(mockRec70, 'en');
+		const insRu = ppEs.recons.computeSolveInsights(mockRec70, 'ru');
+		const insEs = ppEs.recons.computeSolveInsights(mockRec70, 'es');
+		const insJa = ppJa.recons.computeSolveInsights(mockRec70, 'ja');
+		assert.strictEqual(insEn.length, 3, 'Insights capped at 3 crisp items');
+		assert(insEn[0].text.includes('optimal 5'), 'EN cross efficiency insight present');
+		assert(insEn[1].text.includes('Longest recog on F2L-1'), 'EN longest recog insight present');
+		assert(insRu[1].text.includes('Долгий реког'), 'RU insight localized');
+		assert(insEs[1].text.includes('Reconocimiento más largo'), 'ES insight localized');
+		assert(insJa[1].text.includes('判断時間が最長'), 'JA insight localized');
+
+		passed++;
+		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (28/28 options) verified');
+	} catch (err) {
+		console.error('  [FAIL] Ao1K / Insights / ES+JA localization test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 71. Bugfix regressions: dialog CSS heights, Algorithm Statistics empty-mount fix, and Slice/Wide chained gyro drift compensation
+	try {
+		// A) styles.css defines non-zero dialog geometry for BOTH custom dialog classes
+		const css71 = fs.readFileSync(path.join(EXT_DIR, 'content/styles.css'), 'utf8');
+		assert(/\.dialogcstpp_tools_mgr[\s\S]*?\.dialogcstpp_backups[\s\S]*?top:\s*\d+%/m.test(css71), 'styles.css defines explicit dimensions for .dialogcstpp_tools_mgr & .dialogcstpp_backups');
+
+		// B) Algorithm Statistics mounts even if first signal is 'scramble' (never stays blank!)
+		const env71 = createCsTimerEnv('lang/en-us.js');
+		const ctx71 = env71.ctx;
+		const pp71 = ctx71.__CSTIMER_PP__;
+		const fdiv71 = ctx71.document.createElement('div');
+		pp71.algStats.execFunc(fdiv71, 'scramble');
+		assert(fdiv71.children.length > 0 && fdiv71.children[0].className === 'cstpp-algstat', 'Algorithm Statistics mounts cleanly on scramble signal when unmounted');
+
+		// C) Slice (M2) & Wide (Rw followed 60ms later by U) gyro drift compensation cancels 18°–22° MEMS saturation spikes!
+		// Defer setTimeout inside this test (real browsers wait 135ms instead of invoking synchronously)
+		const origSt71 = ctx71.setTimeout;
+		const origCt71 = ctx71.clearTimeout;
+		const pendingTimers71 = new Map();
+		let tid71 = 1;
+		ctx71.setTimeout = (fn) => { const id = tid71++; pendingTimers71.set(id, fn); return id; };
+		ctx71.clearTimeout = (id) => { pendingTimers71.delete(id); };
+
+		ctx71.kernel.setProp('giiGyroDriftComp', true);
+		const T71 = ctx71.THREE_GL;
+		const origR71 = T71.WebGLRenderer;
+		T71.WebGLRenderer = function () {
+			this.domElement = ctx71.document.createElement('canvas');
+			this.setPixelRatio = () => {}; this.setSize = () => {}; this.render = () => {}; this.dispose = () => {};
+		};
+		const sc71 = pp71.smartCube.createScene();
+		sc71.initializeTwisty({ dimension: 3 });
+
+		const qYaw = (deg) => new T71.Quaternion().setFromAxisAngle(new T71.Vector3(0, 1, 0), (deg * Math.PI) / 180);
+		const qAxis = (ax, deg) => new T71.Quaternion().setFromAxisAngle(new T71.Vector3(ax[0], ax[1], ax[2]), (deg * Math.PI) / 180);
+
+		// Helper: measure pure World-Y yaw error (degrees) between qActual and qExpected
+		function yawErrDeg(qExp, qAct) {
+			const qC = qExp.clone().multiply(qAct.clone().invert()).normalize();
+			const s = qC.w < 0 ? -1 : 1;
+			const len = Math.hypot(qC.y * s, qC.w * s);
+			const wNorm = len > 1e-5 ? (qC.w * s) / len : 1;
+			return (2 * Math.acos(Math.min(1, Math.abs(wNorm))) * 180) / Math.PI;
+		}
+
+		// C1) Wide move Rw (physical encoder 'L', core rotates x = [-1,0,0] +90°) with 18° World-Y saturation drift,
+		//     followed 60ms later by a normal 'U' outer turn (which previously KILLED Rw drift comp!)
+		sc71.setGyroQuaternion(qYaw(0), 0);
+		sc71.setGyroQuaternion(qYaw(0), 30);
+		sc71.setGyroQuaternion(qYaw(0), 60);
+		sc71.setGyroQuaternion(qYaw(0), 90);
+		const qBeforeRw = qYaw(0);
+		const qExpectedRw = qBeforeRw.clone().multiply(qAxis([-1, 0, 0], 90)).normalize();
+		// Real IMU reports expected Rw orientation + 18° unwanted World-Y yaw drift!
+		const qDriftedRw = qYaw(18).multiply(qExpectedRw).normalize();
+		assert.strictEqual(sc71.compensateWideDrift('L', 150), true, 'Rw (encoder L) arms wide drift comp');
+		sc71.setGyroQuaternion(qDriftedRw, 180);
+		// U turn arrives 60ms after Rw -> MUST NOT cancel pending Rw compensation!
+		assert.strictEqual(sc71.compensateWideDrift('U', 210), false, 'Following U skips own wide comp without cancelling Rw');
+		assert.strictEqual(sc71.flushPendingCoreComp(), true, 'Rw drift compensation evaluates cleanly after following U');
+		sc71.flushPendingMoves();
+		const rwErrAfter = yawErrDeg(qExpectedRw, sc71.getDisplayQuatCopy());
+		assert(rwErrAfter < 4.5, `Rw 18° saturation drift should drop below 4.5°, got ${rwErrAfter.toFixed(2)}°`);
+
+		// C2) Rapid chained M2 (two M' slices 55ms apart!) with 22° World-Y saturation drift
+		sc71.clearGyro();
+		sc71.setGyroQuaternion(qYaw(0), 1000);
+		sc71.setGyroQuaternion(qYaw(0), 1030);
+		sc71.setGyroQuaternion(qYaw(0), 1060);
+		sc71.setGyroQuaternion(qYaw(0), 1090);
+		const mPrimeInfo = pp71.smartCube.getSliceCoreRotation("R'", 'L');
+		const qExpectedM2 = qAxis([1, 0, 0], -180);
+		const qDriftedM2 = qYaw(22).multiply(qExpectedM2).normalize();
+		// Slice 1 at t=1150, Slice 2 at t=1205 (55ms later, mid-flight!)
+		assert.strictEqual(sc71.compensateSliceDrift(mPrimeInfo, 1150, 1160), true, 'M2 slice #1 armed');
+		sc71.setGyroQuaternion(qYaw(10).multiply(qAxis([1, 0, 0], -90)).normalize(), 1185);
+		assert.strictEqual(sc71.compensateSliceDrift(mPrimeInfo, 1205, 1215), true, 'M2 slice #2 composes onto slice #1');
+		sc71.setGyroQuaternion(qDriftedM2, 1250);
+		assert.strictEqual(sc71.flushPendingCoreComp(), true, 'Chained M2 drift compensation fires');
+		sc71.flushPendingMoves();
+		const m2ErrAfter = yawErrDeg(qExpectedM2, sc71.getDisplayQuatCopy());
+		assert(m2ErrAfter < 5.5, `Chained M2 22° saturation drift should drop below 5.5°, got ${m2ErrAfter.toFixed(2)}°`);
+
+		ctx71.setTimeout = origSt71;
+		ctx71.clearTimeout = origCt71;
+		T71.WebGLRenderer = origR71;
+		passed++;
+		console.log('  [PASS] Bugfix regressions: dialog CSS heights, AlgStats scramble-mount, Rw->U & chained M2 gyro drift comp');
+	} catch (err) {
+		console.error('  [FAIL] Bugfix regressions test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 72. Recon Editor: wide normalization, inline step replace (R L' x' -> M', y' F' -> L' y'), validation, persistence & export/import
+	try {
+		const env72 = createCsTimerEnv('lang/en-us.js');
+		const { ctx: ctx72 } = env72;
+		const pp72 = ctx72.__CSTIMER_PP__;
+		const rc72 = pp72.recons;
+
+		// A) Token normalization (lowercase r/l/u/d/f/b -> Rw/Lw/Uw/Dw/Fw/Bw, [u] -> y, invalid rejected)
+		const pNorm = rc72.parseEditedMovesText("r u' [u] M' // step comment\nL2 f2");
+		assert.strictEqual(pNorm.ok, true, 'parseEditedMovesText accepts wide, bracket rots, slices & comments');
+		assert.deepStrictEqual(Array.from(pNorm.tokens, t => t.str), ['Rw', "Uw'", 'y', "M'", 'L2', 'Fw2'], 'Wide notation normalized to Xw & [u]->y');
+		const pBad = rc72.parseEditedMovesText("R U Q' R'");
+		assert.strictEqual(pBad.ok, false, 'parseEditedMovesText rejects unknown move token');
+		assert.strictEqual(pBad.invalidToken, "Q'", 'Reports exact invalid token');
+
+		// B) Step replacement: M' = R' L x, so M' U R U' R' in fixed core = R' L F R F' R'
+		const scr72b = "R U R' U' M";
+		const rawSol72b = "R'@100 L@130 F@300 R@400 F'@500 R'@600";
+		const recAuto = rc72.reconstructSolve(scr72b, rawSol72b, 650, null, 'cfop');
+		assert(recAuto && recAuto.moves.length > 0, 'Auto reconstruction succeeds');
+
+		// Replace full text with canonical M' U R U' R' (state-equivalent!)
+		const fullEditOk = rc72.buildEditedMovesFromFullText(recAuto, "M' U R U' R' // solved");
+		assert.strictEqual(fullEditOk.ok, true, 'Full editor accepts state-equivalent M\' rewrite');
+		assert.deepStrictEqual(Array.from(fullEditOk.moves, m => m.str), ["M'", 'U', 'R', "U'", "R'"], 'Edited moves preserved exactly');
+
+		// Reject wrong edit (state mismatch!)
+		const fullEditBad = rc72.buildEditedMovesFromFullText(recAuto, "M U R U' R'");
+		assert.strictEqual(fullEditBad.ok, false, 'Full editor rejects non-equivalent cube state');
+		assert.strictEqual(fullEditBad.error, 'mismatch', 'Reports mismatch error');
+
+		// Test inline single-step replace on a multi-move step ("R y' F'" -> "R L' y'" since y' F' == L' y')
+		const rawSol72c = "R@50 y'@150 F'@250";
+		const rec72c = rc72.reconstructSolve("F y R'", rawSol72c, 300, null, 'cfop');
+		// Build a 1-step synthetic view (simulating when autorecon outputs "R y' F'" in one step)
+		const rec72cOneStep = Object.assign({}, rec72c, {
+			moves: [
+				{ str: 'R', isRot: false, ts: 50, isInspection: false },
+				{ str: "y'", isRot: true, ts: 150, isInspection: false },
+				{ str: "F'", isRot: false, ts: 250, isInspection: false }
+			],
+			steps: [{
+				id: 'f2l4', label: '4th pair', isInspection: false, startMs: 0, endMs: 300,
+				moves: [
+					{ globalIdx: 0, move: { str: 'R', isRot: false, ts: 50, isInspection: false } },
+					{ globalIdx: 1, move: { str: "y'", isRot: true, ts: 150, isInspection: false } },
+					{ globalIdx: 2, move: { str: "F'", isRot: false, ts: 250, isInspection: false } }
+				]
+			}]
+		});
+		const stepRes = rc72.buildEditedMovesForStepReplace(rec72cOneStep, 0, "R L' y'");
+		assert.strictEqual(stepRes.ok, true, "Inline step editor accepts equivalent R y' F' -> R L' y'");
+		assert.deepStrictEqual(Array.from(stepRes.moves, m => m.str), ['R', "L'", "y'"], "Inline step editor outputs R L' y'");
+		const stepBad = rc72.buildEditedMovesForStepReplace(rec72cOneStep, 0, "R R' y'");
+		assert.strictEqual(stepBad.ok, false, "Inline step editor rejects non-equivalent R R' y'");
+
+		// C) Persistence + Export/Import round-trip + STM/CubeDB/Ao1K update + Reset
+		assert.strictEqual(pp72.saveReconEdit(scr72b, rawSol72b, { moves: fullEditOk.moves }), true, 'saveReconEdit saves override');
+		const recAfterEdit = rc72.reconstructSolve(scr72b, rawSol72b, 650, null, 'cfop');
+		assert.strictEqual(recAfterEdit.sourceMode, 'edited', 'reconstructSolve applies saved manual edit (sourceMode=edited)');
+		assert.strictEqual(recAfterEdit.totalStm, 5, 'Edited M\' U R U\' R\' has canonical 5 STM');
+		assert.strictEqual(rc72.countSolveStm(scr72b, rawSol72b, '333'), 5, 'countSolveStm reflects saved user recon edit');
+		assert(recAfterEdit.cubeDbUrl.includes('M-'), 'CubeDB URL reflects edited M\'');
+		assert(recAfterEdit.ao1kUrl.includes('M-'), 'Ao1K URL reflects edited M\'');
+
+		// Export -> Import into fresh sandbox
+		const exp72 = await ctx72.storage.exportAll();
+		assert(Array.isArray(exp72.session_cstpp_recon) && exp72.session_cstpp_recon.length === 1, 'exportAll includes session_cstpp_recon Array');
+		const env72b = createCsTimerEnv('lang/ru-ru.js');
+		await env72b.ctx.storage.importAll(JSON.parse(JSON.stringify(exp72)));
+		const recImported = env72b.ctx.__CSTIMER_PP__.recons.reconstructSolve(scr72b, rawSol72b, 650, null, 'cfop');
+		assert.strictEqual(recImported.sourceMode, 'edited', 'Imported session preserves user recon edit');
+		assert.strictEqual(recImported.totalStm, 5, 'Imported recon edit keeps 5 STM');
+
+		// Delete/Reset reverts back to auto
+		assert.strictEqual(pp72.deleteReconEdit(scr72b, rawSol72b), true, 'deleteReconEdit removes override');
+		const recReset = rc72.reconstructSolve(scr72b, rawSol72b, 650, null, 'cfop');
+		assert.notStrictEqual(recReset.sourceMode, 'edited', 'Reset restores automatic reconstruction');
+		passed++;
+		console.log('  [PASS] Recon Editor: wide normalization, inline & full validation (M\', L\' y\'), persistence & export/import');
+	} catch (err) {
+		console.error('  [FAIL] Recon Editor test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 73. Smooth Turn & Rotation Animations in GIF (buildGifAnimationTimeline + setMovePreview / clearMovePreview)
+	try {
+		const env73 = createCsTimerEnv('lang/en-us.js');
+		const { ctx: ctx73 } = env73;
+		const pp73 = ctx73.__CSTIMER_PP__;
+		const T73 = ctx73.THREE_GL;
+		const origR73 = T73.WebGLRenderer;
+		T73.WebGLRenderer = function () {
+			this.domElement = ctx73.document.createElement('canvas');
+			this.setPixelRatio = () => {}; this.setSize = () => {}; this.render = () => {}; this.dispose = () => {};
+		};
+
+		const sc73 = pp73.smartCube.createScene();
+		sc73.initializeTwisty({ dimension: 3 });
+
+		// Verify setMovePreview smoothly poses outer turn, slice (M'), and whole-cube rotation (y) without mutating committed state
+		const mvR = sc73.parseScramble('R', false)[0];
+		const mvM = sc73.parseScramble("M'", false)[0];
+		const mvY = sc73.parseScramble('y', false)[0];
+		assert.strictEqual(sc73.setMovePreview(mvR, 0.5), true, 'setMovePreview animates outer turn at 50%');
+		assert.strictEqual(sc73.setMovePreview(mvM, 0.4), true, 'setMovePreview animates M\' slice at 40%');
+		assert.strictEqual(sc73.setMovePreview(mvY, 0.6), true, 'setMovePreview animates whole-cube y rotation at 60%');
+		sc73.clearMovePreview();
+
+		// Verify buildGifAnimationTimeline schedules non-overlapping animated intervals for turns AND rotations
+		const rec73 = pp73.recons.reconstructSolve("R U R' U'", "U@100 R@250 U'@400 R'@550", 700, null, 'cfop');
+		// Inject a synthetic y rotation to test rotation animation timing
+		const fakeMoves = [
+			{ str: 'R', isRot: false, ts: 100, isInspection: false },
+			{ str: 'y', isRot: true, ts: 220, isInspection: false },
+			{ str: "M'", isRot: false, ts: 360, isInspection: false },
+			{ str: 'U2', isRot: false, ts: 500, isInspection: false }
+		];
+		const parsed73 = fakeMoves.map(m => sc73.parseScramble(m.str, false)[0]);
+		const discTimes = [100, 160, 360, 500];
+		const plan73 = pp73.recons.buildGifAnimationTimeline({ moves: fakeMoves }, parsed73, [], [], discTimes, 0, false);
+		assert.strictEqual(plan73.items.length, 4, 'All 4 moves (including y rotation and M\' slice) scheduled for GIF animation');
+		for (let i = 0; i < plan73.items.length; i++) {
+			const it = plan73.items[i];
+			assert(it.endMs - it.startMs >= 48, `Move #${i} has smooth animation window >= 48ms (got ${it.endMs - it.startMs}ms)`);
+			if (i > 0) assert(it.startMs >= plan73.items[i - 1].endMs, `Move #${i} starts cleanly after previous move ends`);
+		}
+		assert.strictEqual(plan73.items[1].isRot, true, 'Whole-cube rotation y marked as animated rotation');
+
+		T73.WebGLRenderer = origR73;
+		passed++;
+		console.log('  [PASS] GIF turn & rotation animations: setMovePreview/clearMovePreview + smooth animation timeline');
+	} catch (err) {
+		console.error('  [FAIL] GIF turn & rotation animations test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 74. Bug 1 Fix: Robust Gyro Export/Import (chunked bridge ack, string/object/array normalization, scramble fallback)
+	try {
+		const env74 = createCsTimerEnv('lang/en-us.js');
+		const { ctx: ctx74 } = env74;
+		const pp74 = ctx74.__CSTIMER_PP__;
+
+		const scr74 = "R U R' U' F2 D2 L B";
+		const sol74 = "B'@10 L'@90 D@180 D@240 F@350 F@420 U@520 R@610 U'@700 R'@790";
+		const gyroData74 = {
+			v: 2, centerOri: 0, initOri: 0, endOri: 0, inspMs: 0,
+			oris: Array.from({ length: 10 }, () => [0, 0]),
+			frames: [0, 0, 0, 0, 1000, 200, 0, 100, 0, 995, 500, 0, 200, 0, 980, 790, 0, 0, 0, 1000]
+		};
+		pp74.saveSolveGyro(scr74, sol74, gyroData74);
+		const exp74 = await ctx74.storage.exportAll();
+		assert(Array.isArray(exp74.session_cstpp_gyro) && exp74.session_cstpp_gyro.length === 1, 'Export contains v3 gyro entry');
+
+		// Test import from JSON-stringified session_cstpp_gyro AND plain Object format (defensive against sync transforms)
+		const env74b = createCsTimerEnv('lang/en-us.js');
+		await env74b.ctx.storage.importAll({
+			session1: [],
+			session_cstpp_gyro: JSON.stringify(exp74.session_cstpp_gyro)
+		});
+		const loaded74b = env74b.ctx.__CSTIMER_PP__.getSolveGyro(scr74, sol74, false);
+		assert(loaded74b && loaded74b.frames && loaded74b.frames.length >= 10, 'Imports JSON-stringified session_cstpp_gyro cleanly');
+
+		// Test scramble + moveCount fallback when timestamps slightly changed (e.g. tsLinearFix)
+		const slightlyDiffSol74 = "B'@12 L'@95 D@185 D@245 F@355 F@425 U@525 R@615 U'@705 R'@795";
+		const fallback74 = env74b.ctx.__CSTIMER_PP__.getSolveGyro(scr74, slightlyDiffSol74, false);
+		assert(fallback74 && fallback74.frames && fallback74.frames.length >= 10, 'Fallback scramble+moveCount lookup recovers gyro log');
+
+		// Verify storage-bridge.js uses chunked writes (setStorageInChunks) and handles recon edits
+		const bridgeSrc74 = fs.readFileSync(path.join(EXT_DIR, 'content', 'storage-bridge.js'), 'utf8');
+		assert(bridgeSrc74.includes('setStorageInChunks'), 'storage-bridge.js commits large batches in chunks');
+		assert(bridgeSrc74.includes('save_recon_edit_batch'), 'storage-bridge.js persists recon edit batches');
+		passed++;
+		console.log('  [PASS] Gyro Export/Import reliability: string/array/object import, scramble fallback & chunked bridge');
+	} catch (err) {
+		console.error('  [FAIL] Gyro Export/Import reliability test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 75. Bug 2 Fix: Roux <M, U> spam gyro drift lock (World-UP F/D/B recognition) & fast multi-turn recovery
+	try {
+		const env75 = createCsTimerEnv('lang/en-us.js');
+		const { ctx: ctx75 } = env75;
+		ctx75.kernel.setProp('giiGyroDriftComp', true);
+		const pp75 = ctx75.__CSTIMER_PP__;
+		const origSt75 = ctx75.setTimeout;
+		const origCt75 = ctx75.clearTimeout;
+		ctx75.setTimeout = () => 1;
+		ctx75.clearTimeout = () => {};
+
+		const T75 = ctx75.THREE_GL;
+		const origR75 = T75.WebGLRenderer;
+		T75.WebGLRenderer = function () {
+			this.domElement = ctx75.document.createElement('canvas');
+			this.setPixelRatio = () => {}; this.setSize = () => {}; this.render = () => {}; this.dispose = () => {};
+		};
+		const sc75 = pp75.smartCube.createScene();
+		sc75.initializeTwisty({ dimension: 3 });
+
+		const qYaw75 = (deg) => new T75.Quaternion().setFromAxisAngle(new T75.Vector3(0, 1, 0), (deg * Math.PI) / 180);
+		const qAxis75 = (ax, deg) => new T75.Quaternion().setFromAxisAngle(new T75.Vector3(ax[0], ax[1], ax[2]), (deg * Math.PI) / 180);
+		function yawErrDeg75(qExp, qAct) {
+			const qC = qExp.clone().multiply(qAct.clone().invert()).normalize();
+			const s = qC.w < 0 ? -1 : 1;
+			const len = Math.hypot(qC.y * s, qC.w * s);
+			const wNorm = len > 1e-5 ? (qC.w * s) / len : 1;
+			return (2 * Math.acos(Math.min(1, Math.abs(wNorm))) * 180) / Math.PI;
+		}
+
+		// Initialize steady upright cube at t=0..90ms
+		for (let t = 0; t <= 90; t += 30) sc75.setGyroQuaternion(qYaw75(0), t);
+		const mPrime75 = pp75.smartCube.getSliceCoreRotation("R'", 'L');
+
+		// Simulate rapid Roux LSE <M, U> spam: M' U M' U2 M' U M' with +12° raw MEMS yaw drift per M' (+48° total raw drift!)
+		// Note physical encoder letters for solver's U layer as core pitches:
+		//   after 1x M' -> 'F' is World UP!
+		//   after 2x M' -> 'D' is World UP!
+		//   after 3x M' -> 'B' is World UP!
+		let rawYawDrift = 0;
+		let pitchDeg = 0;
+		const steps75 = [
+			{ t: 150, uFace: 'F' }, // M' #1 then U (physical 'F')
+			{ t: 310, uFace: 'D' }, // M' #2 then U (physical 'D')
+			{ t: 470, uFace: 'B' }, // M' #3 then U (physical 'B')
+			{ t: 630, uFace: 'U' }  // M' #4 then U (physical 'U')
+		];
+		for (const st of steps75) {
+			// 1st half of M' arrives (R') -> MUST NOT prematurely clobber sliceBurst
+			sc75.compensateWideDrift("R'", st.t);
+			// 2nd half of M' arrives 15ms later (L) -> chains M' slice
+			assert.strictEqual(sc75.compensateSliceDrift(mPrime75, st.t, st.t + 15), true, `M' at t=${st.t} chains cleanly`);
+			pitchDeg -= 90;
+			rawYawDrift += 12; // +12° hardware MEMS saturation per M' flick!
+			const qExpNow = qAxis75([1, 0, 0], pitchDeg);
+			sc75.setGyroQuaternion(qYaw75(rawYawDrift).multiply(qExpNow).normalize(), st.t + 50);
+			// Intervening U turn (reported as F/D/B/U!) triggers immediate mid-burst yaw cancellation!
+			assert.strictEqual(sc75.compensateWideDrift(st.uFace, st.t + 75), false, `World-UP '${st.uFace}' skips wide comp & cancels slice yaw`);
+			sc75.flushPendingMoves();
+			const errMid = yawErrDeg75(qExpNow, sc75.getDisplayQuatCopy());
+			assert(errMid < 5.0, `During MU spam at rawYaw=+${rawYawDrift}°, displayed yaw must stay < 5°, got ${errMid.toFixed(2)}°`);
+		}
+
+		// Fast Layer-3 recovery test: inject sudden +32° uncompensated yaw drift -> must pull below 5° in just 6 turns!
+		sc75.clearGyro();
+		sc75.setGyroQuaternion(qYaw75(0), 2000);
+		sc75.flushPendingMoves();
+		sc75.setGyroQuaternion(qYaw75(32), 2100);
+		for (let k = 0; k < 6; k++) sc75.sampleActiveMoveHeading();
+		sc75.setGyroQuaternion(qYaw75(32), 2200);
+		sc75.flushPendingMoves();
+		const fastRecErr = yawErrDeg75(qYaw75(0), sc75.getDisplayQuatCopy());
+		assert(fastRecErr < 5.0, `+32° residual drift should recover to < 5° within 6 turns, got ${fastRecErr.toFixed(2)}°`);
+
+		// Verify intentional 90° y rotation is NEVER cancelled
+		sc75.clearGyro();
+		sc75.setGyroQuaternion(qYaw75(0), 3000);
+		sc75.flushPendingMoves();
+		sc75.setGyroQuaternion(qYaw75(90), 3100);
+		for (let k = 0; k < 10; k++) sc75.sampleActiveMoveHeading();
+		sc75.flushPendingMoves();
+		const y90Err = yawErrDeg75(qYaw75(90), sc75.getDisplayQuatCopy());
+		assert(y90Err < 1.0, `Intentional 90° y rotation stays untouched, err=${y90Err.toFixed(2)}°`);
+
+		ctx75.setTimeout = origSt75;
+		ctx75.clearTimeout = origCt75;
+		T75.WebGLRenderer = origR75;
+		passed++;
+		console.log('  [PASS] Roux <M, U> spam gyro drift lock (+48° raw -> <5° disp) & fast 6-turn recovery (+32° -> <5°)');
+	} catch (err) {
+		console.error('  [FAIL] Roux <M, U> spam gyro drift test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 76. Single-rotation click auto-conjugation (y -> y' turns R -> L, Rw -> Lw, M' -> M), inline step auto-conjugation & speed slider
+	try {
+		const env76 = createCsTimerEnv('lang/en-us.js');
+		const { ctx: ctx76 } = env76;
+		const pp76 = ctx76.__CSTIMER_PP__;
+		const rc76 = pp76.recons;
+
+		// Build a valid solve with a mid-solve y rotation followed by R, U, F', Rw, M', x
+		const scr76 = "B R2 F' R2 U2 R2 U L F L' R' D' U' L2 F'";
+		const origMoves76 = [
+			{ str: 'R', isRot: false, ts: 100, isInspection: false },
+			{ str: 'y', isRot: true, ts: 200, isInspection: false },
+			{ str: 'R', isRot: false, ts: 300, isInspection: false },
+			{ str: 'U', isRot: false, ts: 400, isInspection: false },
+			{ str: "F'", isRot: false, ts: 500, isInspection: false },
+			{ str: 'Rw', isRot: false, ts: 600, isInspection: false },
+			{ str: "M'", isRot: false, ts: 700, isInspection: false },
+			{ str: 'x', isRot: true, ts: 800, isInspection: false },
+			{ str: 'U', isRot: false, ts: 900, isInspection: false }
+		];
+		// Create matching rawTokens for verifyEquivalence
+		const rawTokens76 = origMoves76.map(m => ({ move: m.str, ts: m.ts }));
+		const mockRec76 = { scramble: scr76, rawTokens: rawTokens76, moves: origMoves76, totalMs: 950 };
+
+		// A) Click rotation index 1 (y) -> change to y': ONLY index 1 changes, tail auto-conjugates (R->L, F'->B', Rw->Lw, M'->M, x->x')!
+		const rSwap = rc76.replaceRotationAndConjugateTail(mockRec76, 1, "y'");
+		assert.strictEqual(rSwap.ok, true, "y -> y' rotation swap succeeds and remains 100% cube-state equivalent");
+		assert.deepStrictEqual(
+			Array.from(rSwap.moves, m => m.str),
+			['R', "y'", 'L', 'U', "B'", 'Lw', 'M', "x'", 'U'],
+			"y -> y' turns R->L, F'->B', Rw->Lw, M'->M, x->x' while keeping prefix untouched"
+		);
+
+		// B) Remove rotation index 1 (y -> ''): tail auto-conjugates cleanly!
+		const rRem = rc76.replaceRotationAndConjugateTail(mockRec76, 1, '');
+		assert.strictEqual(rRem.ok, true, 'Removing y rotation succeeds and conjugates tail');
+		assert.strictEqual(rRem.moves.length, origMoves76.length - 1, 'Removed single rotation reduces length by 1');
+		assert.strictEqual(rRem.moves[1].str, 'B', 'Removing y turns following R into B');
+
+		// C) Inline step editor auto-conjugates subsequent steps when user removes a rotation inside a step!
+		const stepRec76 = {
+			scramble: scr76,
+			rawTokens: rawTokens76,
+			totalMs: 950,
+			moves: origMoves76,
+			steps: [
+				{
+					id: 'cross', label: 'cross', isInspection: false, startMs: 0, endMs: 300,
+					moves: [
+						{ globalIdx: 0, move: origMoves76[0] },
+						{ globalIdx: 1, move: origMoves76[1] }
+					]
+				},
+				{
+					id: 'f2l1', label: '1st pair', isInspection: false, startMs: 300, endMs: 950,
+					moves: origMoves76.slice(2).map((m, idx) => ({ globalIdx: idx + 2, move: m }))
+				}
+			]
+		};
+		const inlineStepDropY = rc76.buildEditedMovesForStepReplace(stepRec76, 0, 'R');
+		assert.strictEqual(inlineStepDropY.ok, true, 'Removing y in step 0 auto-conjugates step 1 instead of failing mismatch');
+		assert.strictEqual(inlineStepDropY.autoConjugated, true, 'Flags autoConjugated=true when orientation changed');
+		assert.strictEqual(inlineStepDropY.moves[1].str, 'B', 'Next step R automatically became B');
+
+		// D) Verify speed slider markup & CSS exist in cubedb-recons.js and styles.css
+		const reconSrc76 = fs.readFileSync(path.join(EXT_DIR, 'content', 'cubedb-recons.js'), 'utf8');
+		const cssSrc76 = fs.readFileSync(path.join(EXT_DIR, 'content', 'styles.css'), 'utf8');
+		assert(reconSrc76.includes('cstpp-recons-speed-range'), 'Autorecon includes playback speed slider');
+		assert(cssSrc76.includes('.cstpp-recons-rot-picker'), 'styles.css styles inline rotation picker');
+		passed++;
+		console.log('  [PASS] Single-rotation click auto-conjugation (y->y\' R->L, remove y), inline step auto-conjugation & speed slider');
+	} catch (err) {
+		console.error('  [FAIL] Rotation auto-conjugation & speed slider test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 77. v1.3.0 polish: SmartCube 3D mount guard (no native vcube leak), no double-tap edit trigger, left-aligned inline input
+	try {
+		const scSrc77 = fs.readFileSync(path.join(EXT_DIR, 'content', 'smartcube-3d.js'), 'utf8');
+		const reconSrc77 = fs.readFileSync(path.join(EXT_DIR, 'content', 'cubedb-recons.js'), 'utf8');
+		const cssSrc77 = fs.readFileSync(path.join(EXT_DIR, 'content', 'styles.css'), 'utf8');
+		assert(scSrc77.includes('ensureSmart3DMounted'), 'smartcube-3d.js includes ensureSmart3DMounted race guard');
+		assert(scSrc77.includes('webglcontextlost'), 'smartcube-3d.js handles webglcontextlost for recovery');
+		assert(scSrc77.includes('isMainSmartContainer'), 'smartcube-3d.js prevents dialog twisty from hijacking activeSmartScene');
+		assert(!reconSrc77.includes("algBox.addEventListener('dblclick'"), 'Double-click edit trigger removed from algBox');
+		assert(!reconSrc77.includes('lastTapLineIdx'), 'Mobile double-tap edit trigger removed from algBox');
+		assert(/\.cstpp-recons-inline-input\s*\{[^}]*text-align:\s*left\s*!important/.test(cssSrc77), 'Inline step input is explicitly left-aligned');
+		passed++;
+		console.log('  [PASS] SmartCube 3D mount guard, double-tap edit removed & left-aligned inline step editor');
+	} catch (err) {
+		console.error('  [FAIL] v1.3.0 polish checks');
 		console.error(err);
 		process.exitCode = 1;
 	}

@@ -99,8 +99,8 @@
 		Minus: '-', Equal: '=', Backquote: '`', Space: 'Space'
 	};
 
-	function isRu() {
-		return CSTPP.isRuLocale ? CSTPP.isRuLocale() : false;
+	function L(en, ru, es, ja) {
+		return CSTPP.L ? CSTPP.L(en, ru, es, ja) : en;
 	}
 
 	function formatKeyCode(code) {
@@ -250,7 +250,7 @@
 				savedPresets: nextSaved
 			});
 			if (typeof logohint !== 'undefined' && logohint.push) {
-				logohint.push(isRu() ? ('Пресет сохранён: ' + cleanName) : ('Preset saved: ' + cleanName));
+				logohint.push(L('Preset saved: ', 'Пресет сохранён: ', 'Ajuste guardado: ', 'プリセット保存: ') + cleanName);
 			}
 			return true;
 		}
@@ -266,7 +266,7 @@
 				savedPresets: nextSaved
 			});
 			if (typeof logohint !== 'undefined' && logohint.push) {
-				logohint.push(isRu() ? ('Пресет удалён: ' + cleanName) : ('Preset deleted: ' + cleanName));
+				logohint.push(L('Preset deleted: ', 'Пресет удалён: ', 'Ajuste eliminado: ', 'プリセット削除: ') + cleanName);
 			}
 			return true;
 		}
@@ -306,7 +306,6 @@
 		}, true);
 
 		function renderEditor() {
-			var ru = isRu();
 			var cfg = CSTPP.getConfig().vcube;
 			var bindings = cfg.bindings || {};
 			editorDiv.innerHTML = '';
@@ -320,16 +319,21 @@
 			chkEn.checked = !!cfg.enabled;
 			chkEn.addEventListener('change', function () { CSTPP.updateConfig('vcube', { enabled: chkEn.checked }); });
 			lblEn.appendChild(chkEn);
-			lblEn.appendChild(document.createTextNode(ru ? 'Включить свои клавиши (EN/RU)' : 'Enable custom keybinds (layout-independent)'));
+			lblEn.appendChild(document.createTextNode(L(
+				'Enable custom keybinds (layout-independent)',
+				'Включить свои клавиши (EN/RU)',
+				'Activar teclas personalizadas (sin importar idioma)',
+				'カスタムキー配置を有効化（配列非依存）'
+			)));
 			tb.appendChild(lblEn);
 
 			var lblPre = document.createElement('label');
-			lblPre.appendChild(document.createTextNode(ru ? 'Пресет: ' : 'Preset: '));
+			lblPre.appendChild(document.createTextNode(L('Preset: ', 'Пресет: ', 'Preajuste: ', 'プリセット: ')));
 			var sel = document.createElement('select');
 			sel.className = 'cstpp-kb-preset-sel';
 			var savedPresets = getSavedPresets();
 			var savedNames = Object.keys(savedPresets);
-			[['cstimer', 'csTimer'], ['jperm', 'JPerm'], ['compact', 'Compact'], ['custom', ru ? 'Своя' : 'Custom']].forEach(function (pair) {
+			[['cstimer', 'csTimer'], ['jperm', 'JPerm'], ['compact', 'Compact'], ['custom', L('Custom', 'Своя', 'Personalizado', 'カスタム')]].forEach(function (pair) {
 				var o = document.createElement('option');
 				o.value = pair[0];
 				o.textContent = pair[1];
@@ -338,7 +342,7 @@
 			});
 			if (savedNames.length > 0) {
 				var grp = document.createElement('optgroup');
-				grp.label = ru ? 'Сохранённые' : 'Saved';
+				grp.label = L('Saved', 'Сохранённые', 'Guardados', '保存済み');
 				for (var sn = 0; sn < savedNames.length; sn++) {
 					var uName = savedNames[sn];
 					var uOpt = document.createElement('option');
@@ -374,7 +378,7 @@
 			var btnSavePre = document.createElement('input');
 			btnSavePre.type = 'button';
 			btnSavePre.className = 'cstpp-kb-save-preset';
-			btnSavePre.value = ru ? 'Сохранить пресет' : 'Save preset';
+			btnSavePre.value = L('Save preset', 'Сохранить пресет', 'Guardar preajuste', 'プリセット保存');
 			btnSavePre.addEventListener('click', function () {
 				captureState = null;
 				savePresetMode = !savePresetMode;
@@ -388,7 +392,7 @@
 				btnDelPre.type = 'button';
 				btnDelPre.className = 'cstpp-kb-del-preset';
 				btnDelPre.value = '✕';
-				btnDelPre.title = ru ? ('Удалить пресет "' + activeUserPreset + '"') : ('Delete preset "' + activeUserPreset + '"');
+				btnDelPre.title = L('Delete preset "' + activeUserPreset + '"', 'Удалить пресет "' + activeUserPreset + '"', 'Eliminar preajuste "' + activeUserPreset + '"', 'プリセット「' + activeUserPreset + '」を削除');
 				btnDelPre.addEventListener('click', function () {
 					savePresetMode = false;
 					deleteUserPreset(activeUserPreset);
@@ -406,7 +410,7 @@
 				pInput.type = 'text';
 				pInput.className = 'cstpp-kb-preset-input';
 				pInput.maxLength = 32;
-				pInput.placeholder = ru ? 'Название пресета...' : 'Preset name...';
+				pInput.placeholder = L('Preset name...', 'Название пресета...', 'Nombre del preajuste...', 'プリセット名...');
 				pInput.value = activeUserPreset || '';
 				var commitPresetSave = function () {
 					var val = pInput.value.trim();
@@ -432,12 +436,12 @@
 				var pConfirm = document.createElement('input');
 				pConfirm.type = 'button';
 				pConfirm.className = 'cstpp-kb-preset-confirm';
-				pConfirm.value = ru ? 'Сохранить' : 'Save';
+				pConfirm.value = L('Save', 'Сохранить', 'Guardar', '保存');
 				pConfirm.addEventListener('click', commitPresetSave);
 				var pCancel = document.createElement('input');
 				pCancel.type = 'button';
 				pCancel.className = 'cstpp-kb-status-cancel';
-				pCancel.value = ru ? 'Отмена' : 'Cancel';
+				pCancel.value = L('Cancel', 'Отмена', 'Cancelar', 'キャンセル');
 				pCancel.addEventListener('click', function () { savePresetMode = false; renderEditor(); });
 				statusEl.appendChild(pInput);
 				statusEl.appendChild(pConfirm);
@@ -448,19 +452,30 @@
 				txt.className = 'cstpp-kb-status-txt';
 				if (captureState) {
 					txt.textContent = captureState.mode === 'move'
-						? (ru ? ('Нажмите клавишу для "' + captureState.move + '" (Shift — 2-я, Backspace — очистить, Esc — отмена)')
-							  : ('Press a key for "' + captureState.move + '" (Shift+key = 2nd, Backspace = clear, Esc = cancel)'))
-						: (ru ? ('Клавиша "' + formatKeyCode(captureState.code) + '": выберите ход ниже (Backspace — очистить)')
-							  : ('Key "' + formatKeyCode(captureState.code) + '": click a move below (Backspace to clear)'));
+						? L(
+							'Press a key for "' + captureState.move + '" (Shift+key = 2nd, Backspace = clear, Esc = cancel)',
+							'Нажмите клавишу для "' + captureState.move + '" (Shift — 2-я, Backspace — очистить, Esc — отмена)',
+							'Pulsa una tecla para "' + captureState.move + '" (Shift = 2ª, Retroceso = borrar, Esc = cancelar)',
+							'「' + captureState.move + '」のキーを押してください（Shift=2つ目、Backspace=解除、Esc=中止）'
+						)
+						: L(
+							'Key "' + formatKeyCode(captureState.code) + '": click a move below (Backspace to clear)',
+							'Клавиша "' + formatKeyCode(captureState.code) + '": выберите ход ниже (Backspace — очистить)',
+							'Tecla "' + formatKeyCode(captureState.code) + '": elige un giro abajo (Retroceso para borrar)',
+							'キー「' + formatKeyCode(captureState.code) + '」: 下から手を選択（Backspaceで解除）'
+						);
 				} else {
-					txt.textContent = ru
-						? 'Выберите клавишу или ход ниже для назначения (Space поддерживается).'
-						: 'Click any key or move below to rebind (Space supported).';
+					txt.textContent = L(
+						'Click any key or move below to rebind (Space supported).',
+						'Выберите клавишу или ход ниже для назначения (Space поддерживается).',
+						'Haz clic en una tecla o giro abajo para asignar (admite Espacio).',
+						'下のキーまたは手をクリックして割り当て（Space対応）。'
+					);
 				}
 				var cancelBtn = document.createElement('input');
 				cancelBtn.type = 'button';
 				cancelBtn.className = 'cstpp-kb-status-cancel';
-				cancelBtn.value = ru ? 'Отмена' : 'Cancel';
+				cancelBtn.value = L('Cancel', 'Отмена', 'Cancelar', 'キャンセル');
 				if (!captureState) {
 					cancelBtn.style.visibility = 'hidden';
 					cancelBtn.style.pointerEvents = 'none';
@@ -577,19 +592,24 @@
 			foot.className = 'cstpp-kb-foot';
 			var hint = document.createElement('span');
 			hint.style.opacity = '0.75';
-			hint.textContent = ru ? 'Кликните по ходу и нажмите нужную клавишу.' : 'Click any move and press a key to bind.';
+			hint.textContent = L(
+				'Click any move and press a key to bind.',
+				'Кликните по ходу и нажмите нужную клавишу.',
+				'Haz clic en un giro y pulsa una tecla para asignarla.',
+				'手をクリックして割り当てるキーを押してください。'
+			);
 			var btnWrap = document.createElement('span');
 			btnWrap.style.display = 'inline-flex';
 			btnWrap.style.gap = '6px';
 
 			var btnExp = document.createElement('input');
 			btnExp.type = 'button';
-			btnExp.value = ru ? 'Экспорт JSON' : 'Export JSON';
+			btnExp.value = L('Export JSON', 'Экспорт JSON', 'Exportar JSON', 'JSON出力');
 			btnExp.addEventListener('click', function () {
 				var s = JSON.stringify(CSTPP.getConfig().vcube.bindings);
 				if (navigator.clipboard && navigator.clipboard.writeText) {
 					navigator.clipboard.writeText(s).then(function () {
-						if (typeof logohint !== 'undefined' && logohint.push) logohint.push('Copied JSON');
+						if (typeof logohint !== 'undefined' && logohint.push) logohint.push(L('Copied JSON', 'JSON скопирован', 'JSON copiado', 'JSONをコピーしました'));
 					}, function () {
 						prompt('Keybinds JSON:', s);
 					});
@@ -598,9 +618,9 @@
 
 			var btnImp = document.createElement('input');
 			btnImp.type = 'button';
-			btnImp.value = ru ? 'Импорт JSON' : 'Import JSON';
+			btnImp.value = L('Import JSON', 'Импорт JSON', 'Importar JSON', 'JSON読込');
 			btnImp.addEventListener('click', function () {
-				var raw = prompt(ru ? 'Вставьте JSON раскладки:' : 'Paste keybinds JSON:');
+				var raw = prompt(L('Paste keybinds JSON:', 'Вставьте JSON раскладки:', 'Pega el JSON de teclas:', 'キー配置JSONを貼り付け:'));
 				if (!raw) return;
 				try {
 					var parsed = JSON.parse(raw);
@@ -619,10 +639,10 @@
 						CSTPP.updateConfig('vcube', { preset: 'custom', bindings: cleanB });
 						renderEditor();
 					} else {
-						alert(ru ? 'Неверный JSON' : 'Invalid JSON');
+						alert(L('Invalid JSON', 'Неверный JSON', 'JSON no válido', '無効なJSONです'));
 					}
 				} catch (err) {
-					alert(ru ? 'Неверный JSON' : 'Invalid JSON');
+					alert(L('Invalid JSON', 'Неверный JSON', 'JSON no válido', '無効なJSONです'));
 				}
 			});
 
@@ -638,9 +658,8 @@
 			savePresetMode = false;
 			dialogOpen = true;
 			renderEditor();
-			var ru = isRu();
-			var title = ru ? 'Настройка клавиш Virtual Cube' : 'Virtual Cube Keybinds';
-			var resetTxt = typeof RESET_LANG !== 'undefined' ? RESET_LANG : (ru ? 'Сброс' : 'Reset');
+			var title = L('Virtual Cube Keybinds', 'Настройка клавиш Virtual Cube', 'Teclas del Cubo Virtual', 'バーチャルキューブ キー配置');
+			var resetTxt = typeof RESET_LANG !== 'undefined' ? RESET_LANG : L('Reset', 'Сброс', 'Restablecer', 'リセット');
 			var onClose = function () { dialogOpen = false; captureState = null; savePresetMode = false; };
 			var onReset = function () {
 				captureState = null;
@@ -653,13 +672,15 @@
 		}
 
 		if (CSTPP.registerOptionHelp) {
-			var ruH = isRu();
 			CSTPP.registerOptionHelp(
 				'cstppVcubeKeybinds',
-				ruH ? 'Клавиши виртуального куба' : 'Virtual cube keybinds',
-				ruH
-					? 'Открывает редактор раскладки клавиш виртуального куба с пресетами, переназначением ходов/перехватов и экспортом/импортом JSON.'
-					: 'Opens the Virtual Cube keybind editor with presets, custom move/rotation bindings, and JSON export/import.'
+				L('Virtual cube keybinds', 'Клавиши виртуального куба', 'Teclas del cubo virtual', 'バーチャルキューブ キー配置'),
+				L(
+					'Opens the Virtual Cube keybind editor with presets, custom move/rotation bindings, and JSON export/import.',
+					'Открывает редактор раскладки клавиш виртуального куба с пресетами, переназначением ходов/перехватов и экспортом/импортом JSON.',
+					'Abre el editor de teclas del cubo virtual con preajustes, asignación personalizada de giros/rotaciones y exportación/importación JSON.',
+					'プリセット、カスタム手・持ち替え割り当て、JSON出力/読込を備えたバーチャルキューブのキー配置エディタを開きます。'
+				)
 			);
 		}
 
@@ -675,17 +696,16 @@
 			}
 			if (!anchorRow) return;
 
-			var ru = isRu();
 			var newTr = document.createElement('tr');
 			newTr.className = 'cstpp-vcube-opt-row';
 			var tdMain = document.createElement('td');
 			tdMain.colSpan = 2;
-			tdMain.appendChild(document.createTextNode(ru ? 'Клавиши виртуального куба: ' : 'Virtual cube keybinds: '));
+			tdMain.appendChild(document.createTextNode(L('Virtual cube keybinds: ', 'Клавиши виртуального куба: ', 'Teclas del cubo virtual: ', 'バーチャルキューブ キー配置: ')));
 
 			var btn = document.createElement('input');
 			btn.type = 'button';
 			btn.id = 'cstpp-vcube-opt-btn';
-			btn.value = ru ? 'Настроить клавиши...' : 'Configure keybinds...';
+			btn.value = L('Configure keybinds...', 'Настроить клавиши...', 'Configurar teclas...', 'キーを設定...');
 			btn.addEventListener('click', function (e) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -745,7 +765,12 @@
 			var btnH = document.createElement('input');
 			btnH.id = 'cstpp-vrckey-link';
 			btnH.type = 'button';
-			btnH.value = isRu() ? 'Настроить клавиши виртуального куба...' : 'Configure Virtual Cube keybinds...';
+			btnH.value = L(
+				'Configure Virtual Cube keybinds...',
+				'Настроить клавиши виртуального куба...',
+				'Configurar teclas del cubo virtual...',
+				'バーチャルキューブのキー設定...'
+			);
 			btnH.addEventListener('click', openKeybindsDialog);
 			tdH.appendChild(btnH);
 			trH.appendChild(tdH);

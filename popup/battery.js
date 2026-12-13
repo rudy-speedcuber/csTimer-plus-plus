@@ -17,7 +17,67 @@
 
 	var activeTabId = null;
 	var retryTimer = null;
-	var isRuMode = false;
+	var curLocale = 'en';
+
+	var I18N = {
+		en: {
+			resetGyro: 'Reset Gyro',
+			resetState: 'Reset State',
+			connectCube: 'Connect Cube',
+			options: 'Options',
+			notConn: 'SmartCube not connected',
+			notConnSub: 'Connect a Bluetooth SmartCube or open csTimer Options.',
+			smartCube: 'SmartCube',
+			lowBat: 'Low battery — charge soon',
+			batLabel: 'SmartCube battery',
+			readingBat: 'Reading battery…',
+			done: '✓ Done'
+		},
+		ru: {
+			resetGyro: 'Сброс гиро',
+			resetState: 'Сброс стейта',
+			connectCube: 'Подключить куб',
+			options: 'Настройки',
+			notConn: 'Смарткуб не подключён',
+			notConnSub: 'Подключите Bluetooth-куб или откройте настройки csTimer.',
+			smartCube: 'Умный кубик',
+			lowBat: 'Низкий заряд — пора зарядить',
+			batLabel: 'Заряд умного кубика',
+			readingBat: 'Чтение заряда…',
+			done: '✓ Готово'
+		},
+		es: {
+			resetGyro: 'Reiniciar giro',
+			resetState: 'Reiniciar estado',
+			connectCube: 'Conectar cubo',
+			options: 'Opciones',
+			notConn: 'SmartCube no conectado',
+			notConnSub: 'Conecta un SmartCube Bluetooth o abre Opciones de csTimer.',
+			smartCube: 'SmartCube',
+			lowBat: 'Batería baja — cargar pronto',
+			batLabel: 'Batería del SmartCube',
+			readingBat: 'Leyendo batería…',
+			done: '✓ Listo'
+		},
+		ja: {
+			resetGyro: 'ジャイロリセット',
+			resetState: '状態リセット',
+			connectCube: 'キューブ接続',
+			options: '設定',
+			notConn: 'スマートキューブ未接続',
+			notConnSub: 'Bluetoothスマートキューブを接続するか、csTimer設定を開いてください。',
+			smartCube: 'スマートキューブ',
+			lowBat: 'バッテリー残量低下 — 充電してください',
+			batLabel: 'スマートキューブ残量',
+			readingBat: '残量を読み取り中…',
+			done: '✓ 完了'
+		}
+	};
+
+	function tr(key) {
+		var tbl = I18N[curLocale] || I18N.en;
+		return tbl[key] || I18N.en[key] || key;
+	}
 
 	function applyTheme(theme) {
 		if (!theme || typeof theme !== 'object') return;
@@ -41,16 +101,16 @@
 
 	function syncButtonLabels() {
 		if (btnGyro && !btnGyro.classList.contains('done')) {
-			btnGyro.textContent = isRuMode ? 'Сброс гиро' : 'Reset Gyro';
+			btnGyro.textContent = tr('resetGyro');
 		}
 		if (btnState && !btnState.classList.contains('done')) {
-			btnState.textContent = isRuMode ? 'Сброс стейта' : 'Reset State';
+			btnState.textContent = tr('resetState');
 		}
 		if (btnConnect && !btnConnect.classList.contains('done')) {
-			btnConnect.textContent = isRuMode ? 'Подключить куб' : 'Connect Cube';
+			btnConnect.textContent = tr('connectCube');
 		}
 		if (btnOptions && !btnOptions.classList.contains('done')) {
-			btnOptions.textContent = isRuMode ? 'Настройки' : 'Options';
+			btnOptions.textContent = tr('options');
 		}
 	}
 
@@ -60,7 +120,7 @@
 			window.close();
 			return;
 		}
-		isRuMode = !!state.isRu;
+		curLocale = (state.locale && I18N[state.locale]) ? state.locale : (state.isRu ? 'ru' : 'en');
 		if (state.theme) applyTheme(state.theme);
 		if (verEl && state.version) verEl.textContent = 'v' + state.version;
 		syncButtonLabels();
@@ -71,10 +131,8 @@
 			if (batRowEl) batRowEl.classList.add('hidden');
 			if (actionsConnEl) actionsConnEl.classList.add('hidden');
 			if (actionsIdleEl) actionsIdleEl.classList.remove('hidden');
-			nameEl.textContent = isRuMode ? 'Смарткуб не подключён' : 'SmartCube not connected';
-			subEl.textContent = isRuMode
-				? 'Подключите Bluetooth-куб или откройте настройки csTimer.'
-				: 'Connect a Bluetooth SmartCube or open csTimer Options.';
+			nameEl.textContent = tr('notConn');
+			subEl.textContent = tr('notConnSub');
 			return;
 		}
 
@@ -82,7 +140,7 @@
 		if (batRowEl) batRowEl.classList.remove('hidden');
 		if (actionsConnEl) actionsConnEl.classList.remove('hidden');
 		if (actionsIdleEl) actionsIdleEl.classList.add('hidden');
-		nameEl.textContent = state.name || (isRuMode ? 'Умный кубик' : 'SmartCube');
+		nameEl.textContent = state.name || tr('smartCube');
 
 		if (typeof state.level === 'number' && isFinite(state.level) && state.level > 0) {
 			if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
@@ -90,13 +148,11 @@
 			pctEl.textContent = pct + '%';
 			fillEl.style.width = pct + '%';
 			fillEl.style.backgroundColor = pct < 20 ? 'var(--low)' : (pct < 40 ? 'var(--mid)' : 'var(--ok)');
-			subEl.textContent = pct < 20
-				? (isRuMode ? 'Низкий заряд — пора зарядить' : 'Low battery — charge soon')
-				: (isRuMode ? 'Заряд умного кубика' : 'SmartCube battery');
+			subEl.textContent = pct < 20 ? tr('lowBat') : tr('batLabel');
 		} else {
 			pctEl.textContent = '…';
 			fillEl.style.width = '0%';
-			subEl.textContent = isRuMode ? 'Чтение заряда…' : 'Reading battery…';
+			subEl.textContent = tr('readingBat');
 		}
 	}
 
@@ -110,7 +166,7 @@
 					return;
 				}
 				btn.classList.add('done');
-				btn.textContent = isRuMode ? '✓ Готово' : '✓ Done';
+				btn.textContent = tr('done');
 				setTimeout(function () {
 					btn.classList.remove('done');
 					syncButtonLabels();

@@ -734,14 +734,8 @@
   box-sizing: border-box;
 }
 .cstpp-tl-swatch-recog {
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 2px,
-    currentColor 2px,
-    currentColor 3px
-  );
-  opacity: 0.7;
+  background: currentColor;
+  opacity: 0.42;
 }
 .cstpp-tl-swatch-exec {
   background: currentColor;

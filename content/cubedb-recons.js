@@ -2690,26 +2690,6 @@
 		return res;
 	}
 
-	function extractPausesFromSteps(steps) {
-		var pauses = [];
-		for (var i = 0; i < steps.length; i++) {
-			var st = steps[i];
-			if (!st || st.isInspection || !st.moves || !st.moves.length) continue;
-			var prevTs = st.startMs || 0;
-			for (var j = 0; j < st.moves.length; j++) {
-				var mv = st.moves[j].move;
-				if (!mv || mv.isInspection) continue;
-				var ts = Math.max(prevTs, mv.ts || 0);
-				var gap = ts - prevTs;
-				if (gap > 400) {
-					pauses.push({ startMs: prevTs, endMs: ts, durMs: gap, stepId: st.id, stepLabel: st.label });
-				}
-				prevTs = ts;
-			}
-		}
-		return pauses;
-	}
-
 	function computeReconMovesFast(scrambleStr, rawSolStr, explicitGyroLog) {
 		var rawTokens = parseRawTimedMoves(rawSolStr);
 		if (!rawTokens.length) return null;
@@ -2862,7 +2842,6 @@
 		}
 		var totalFluency = totalMs > 0 ? Math.min(100, Math.max(0, (totalTurnMs / totalMs) * 100)) : 0;
 		var skipTags = extractSkipTagsFromSteps(steps, mKey);
-		var pauses = extractPausesFromSteps(steps);
 		var extraMoves = analyzeExtraMoves(reconMoves, steps, totalStm, totalEtm);
 		var optAdvisor = null;
 		var crossFace = detectSolvedCrossFace(scrambleStr, rawTokens);
@@ -2895,7 +2874,6 @@
 			moves: reconMoves,
 			steps: steps,
 			skipTags: skipTags,
-			pauses: pauses,
 			extraMoves: extraMoves,
 			optCross: optAdvisor,
 			optAdvisor: optAdvisor,
@@ -3099,39 +3077,25 @@
 			var x1 = Math.max(xm, Math.min(w, ((inspMs + stEnd) / spanMs) * w));
 			if (x1 - x0 < 0.75) continue;
 			var col = getTimelineStepColor(st.id, rec, darkTheme);
+			var colRgb = parseCssColorRgb(col, [100, 116, 139]);
+			var recogCol = rgbToHex(mixRgb(colRgb, [0, 0, 0], darkTheme ? 0.36 : 0.26));
 			var recogW = xm - x0;
 			var execW = x1 - xm;
 
-			// Sub-split 1: Recognition (muted tint + subtle diagonal hatch + soft bottom strip)
+			// Sub-split 1: Recognition (slightly darker shade of the step's own color — clean solid fill)
 			if (recogW >= 0.5) {
-				ctx.fillStyle = col;
-				ctx.globalAlpha = darkTheme ? 0.14 : 0.12;
+				ctx.fillStyle = recogCol;
+				ctx.globalAlpha = darkTheme ? 0.30 : 0.28;
 				ctx.fillRect(x0, barTop, recogW, bodyH);
-				ctx.globalAlpha = darkTheme ? 0.36 : 0.34;
+				ctx.globalAlpha = 0.72;
 				ctx.fillRect(x0, barTop + barH - 3, recogW, 3);
-				if (recogW >= 2.5 && typeof ctx.save === 'function' && typeof ctx.clip === 'function') {
-					ctx.save();
-					ctx.beginPath();
-					ctx.rect(x0, barTop, recogW, bodyH);
-					ctx.clip();
-					ctx.strokeStyle = col;
-					ctx.globalAlpha = darkTheme ? 0.30 : 0.28;
-					ctx.lineWidth = 1;
-					ctx.beginPath();
-					for (var hx = x0 - bodyH; hx < xm + bodyH; hx += 5) {
-						ctx.moveTo(hx, barTop + bodyH);
-						ctx.lineTo(hx + bodyH, barTop);
-					}
-					ctx.stroke();
-					ctx.restore();
-				}
 				ctx.globalAlpha = 1;
 			}
 
 			// Sub-split 2: Execution (rich vibrant fill + bright full-opacity bottom strip)
 			if (execW >= 0.5) {
 				ctx.fillStyle = col;
-				ctx.globalAlpha = darkTheme ? 0.36 : 0.32;
+				ctx.globalAlpha = darkTheme ? 0.38 : 0.34;
 				ctx.fillRect(xm, barTop, execW, bodyH);
 				ctx.globalAlpha = 0.96;
 				ctx.fillRect(xm, barTop + barH - 3, execW, 3);
@@ -3973,8 +3937,8 @@
 		timelineCv.className = 'cstpp-timeline-cv';
 		timelineCv.height = 46;
 		timelineCv.title = isRu
-			? 'Кликните или тяните для перемотки (штриховка = реког, заливка = экзек)'
-			: 'Click or drag to scrub (hatched = recog, solid = exec)';
+			? 'Кликните или тяните для перемотки (темнее = реког, ярче = экзек)'
+			: 'Click or drag to scrub (darker = recog, brighter = exec)';
 		var timelineMeta = document.createElement('div');
 		timelineMeta.className = 'cstpp-timeline-meta';
 		timelineWrap.appendChild(timelineCv);
@@ -4693,7 +4657,6 @@
 			rec.totalTurnMs = totTurn;
 			rec.totalFluency = rec.totalMs > 0 ? Math.min(100, Math.max(0, (totTurn / rec.totalMs) * 100)) : 0;
 			rec.skipTags = extractSkipTagsFromSteps(rec.steps, activeMethod);
-			rec.pauses = extractPausesFromSteps(rec.steps);
 			rec.extraMoves = analyzeExtraMoves(rec.moves, rec.steps, rec.totalStm, rec.totalEtm);
 			xcrossMode = false;
 			rec.crossFace = detectSolvedCrossFace(rec.scramble, rec.rawTokens);
@@ -4899,7 +4862,7 @@
 							theme.bg, theme.board, theme.reconBg, theme.fg, theme.muted, theme.border,
 							theme.button, theme.buttonText, theme.link, theme.logoBg, theme.logoFg, theme.pb,
 							aaFg1, aaFg2, aaLink,
-							'#6b7280', '#06b6d4', '#22c55e', '#3b82f6', '#6366f1', '#f97316', '#a855f7', '#ef4444'
+							'#6b7280', '#06b6d4', '#22c55e', '#3b82f6', '#6366f1', '#f97316', '#a855f7'
 						].concat(faceCols);
 						var gifBytes = CSTPP.gifEncoder.encodeGif(gifW, gifH, frames, seedColors);
 						var gifBlob = new Blob([gifBytes], { type: 'image/gif' });

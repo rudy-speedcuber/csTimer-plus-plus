@@ -47,7 +47,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.1.0',
+	version: '1.1.1',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -272,7 +272,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.1.0') throw new Error('Expected version 1.1.0, got ' + info.version);
+			if (info.version !== '1.1.1') throw new Error('Expected version 1.1.1, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -626,7 +626,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 					'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts', 'cstppBldSilent',
 					'cstppRecAlerts', 'cstppRecSound', 'giiGyroMode', 'giiGyroDriftComp',
 					'giiIncInsp', 'giiGyroReset', 'giiStateReset', 'giiStackmatSim', 'giiStackmatPlus2',
-					'cstppVcubeKeybinds'
+					'giiStackmatStartMs', 'giiStackmatStopMs', 'cstppVcubeKeybinds'
 				];
 				const optHelpFound = extHelpKeys.filter(k => !!document.querySelector('table.opttable .opthelp[data="' + k + '"]'));
 				const optHelpMissing = extHelpKeys.filter(k => !document.querySelector('table.opttable .opthelp[data="' + k + '"]'));
@@ -653,6 +653,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				const methodVals = methodSel ? Array.from(methodSel.options).map(o => o.value) : [];
 				const incInspInput = document.querySelector('table.opttable input[name="giiIncInsp"]');
 				const incInspRowTxt = incInspInput && incInspInput.closest('tr') ? incInspInput.closest('tr').textContent : '';
+				const smStartRow = document.querySelector('table.opttable input[name="giiStackmatStartMs"]')?.closest('tr');
+				const smStopRow = document.querySelector('table.opttable input[name="giiStackmatStopMs"]')?.closest('tr');
+				const smHiddenWhenNever = !!(smStartRow && smStopRow && smStartRow.style.display === 'none' && smStopRow.style.display === 'none');
+				kernel.setProp('giiStackmatSim', 'always');
+				const smShownWhenAlways = !!(smStartRow && smStopRow && smStartRow.style.display !== 'none' && smStopRow.style.display !== 'none');
+				kernel.setProp('giiStackmatSim', 'never');
 				const hasNewControls = !!(
 					document.querySelector('table.opttable input[name="cstppInsTime"]') &&
 					document.querySelector('table.opttable input[name="cstppInspInTime"]') &&
@@ -660,6 +666,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 					document.querySelector('table.opttable select[name="giiStateReset"]') &&
 					document.querySelector('table.opttable input[name="giiGyroDriftComp"]') &&
 					document.querySelector('table.opttable input[name="giiStackmatPlus2"]') &&
+					document.querySelector('table.opttable input[name="giiStackmatStartMs"]') &&
+					document.querySelector('table.opttable input[name="giiStackmatStopMs"]') &&
+					smHiddenWhenNever && smShownWhenAlways &&
 					incInspInput
 				);
 				kernel.hideDialog && kernel.hideDialog();
@@ -679,7 +688,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (res.insp0 !== 7350 || res.insp1 !== -1) {
 				throw new Error('Inspection time stat mismatch (expected 7350 & -1): ' + JSON.stringify(res));
 			}
-			if (optChk.optHelpCount !== 20 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
+			if (optChk.optHelpCount !== 22 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
 				optChk.gyroVals.join(',') !== 'on,off' || !optChk.vrcMpVals.includes('beginner') ||
 				optChk.vrcMpVals.includes('cf4op') || optChk.vrcMpVals.includes('cf4o2p2') ||
 				!optChk.methodVals.includes('beginner') || !optChk.hasNewControls ||
@@ -999,7 +1008,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.1.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.1.1' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}
@@ -1012,7 +1021,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (idleActs !== 'connect_cube,open_options') throw new Error('Expected connect_cube,open_options, got ' + idleActs);
 
 			// 2) Live push to connected SmartCube state -> switches cleanly to Battery + Reset Gyro / Reset State
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.1.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.1.1', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			await sleep(80);
 			const p = await cdp.eval(`(() => {
 				const name = document.getElementById('cube-name').textContent;
@@ -1050,7 +1059,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (after.actions.join(',') !== 'reset_gyro,reset_state') throw new Error('Wrong actions: ' + JSON.stringify(after));
 
 			// Also verify 0 sentinel renders "…", NEVER "0%"!
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.1.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.1.1', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			const zeroPct = await cdp.eval(`document.getElementById('bat-pct').textContent`);
 			if (zeroPct !== '…') throw new Error('0 sentinel rendered as ' + zeroPct + ' instead of …');
 		});

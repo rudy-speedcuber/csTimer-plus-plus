@@ -2197,7 +2197,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 		const recCfop = recApi.reconstructSolve(scr35, raw35, 1800, null, 'cfop');
 		assert(recCfop.optCross && recCfop.optCross.len > 0 && recCfop.optCross.movesStr.length > 0, 'Optimal Cross Advisor returned optimal solution');
-		assert(recCfop.pauses && recCfop.pauses.length >= 1 && recCfop.pauses[0].durMs >= 700, 'Timeline detected >400ms freeze pause');
+		assert.strictEqual(recCfop.pauses, undefined, 'Pause extractor removed from autorecon');
 
 		const recRoux = recApi.reconstructSolve(scr35, raw35, 1800, null, 'roux');
 		assert.strictEqual(recRoux.method, 'roux');
@@ -2742,7 +2742,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 			'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 			'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
 			'giiGyroMode', 'giiGyroDriftComp', 'giiIncInsp', 'giiGyroReset', 'giiStateReset',
-			'giiStackmatSim', 'giiStackmatPlus2', 'cstppVcubeKeybinds'
+			'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs', 'cstppVcubeKeybinds'
 		];
 		for (const [label, env] of [['EN', envEn], ['RU', envRu]]) {
 			const reg = env.ctx.__CSTIMER_PP__.getOptionHelpRegistry();
@@ -3835,7 +3835,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.1.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.1.1', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3850,7 +3850,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.1.0', 'Popup displays version v1.1.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.1.1', 'Popup displays version v1.1.1');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4286,20 +4286,23 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		const redPauseRects = rects65.filter(r => /ef4444|239\s*,\s*68\s*,\s*68/i.test(String(r.fill)));
 		assert.strictEqual(redPauseRects.length, 0, 'Timeline draws ZERO red pause markers');
 
-		// 2) F2L1 (#06b6d4) and OLL (#f97316) each have BOTH Recog (low alpha, x0..xm) AND Exec (higher alpha, xm..x1) + diagonal hatch stroke
+		// 2) F2L1 (#06b6d4) and OLL (#f97316) each have BOTH Recog (slightly darker solid fill, x0..xm) AND Exec (brighter base color, xm..x1), NO red & NO hatch
 		const f2l1Col = recApi65.getTimelineStepColor('f2l1', fakeRec65, true);
-		const f2l1Rects = rects65.filter(r => r.fill === f2l1Col && r.h > 5);
-		assert.strictEqual(f2l1Rects.length, 2, 'F2L1 draws 2 body sub-splits (recog + exec)');
-		assert(Math.abs(f2l1Rects[0].x - 100) < 1 && Math.abs(f2l1Rects[0].w - 60) < 1, 'F2L1 recog spans 100..160px');
-		assert(Math.abs(f2l1Rects[1].x - 160) < 1 && Math.abs(f2l1Rects[1].w - 100) < 1, 'F2L1 exec spans 160..260px');
-		assert(f2l1Rects[0].alpha < f2l1Rects[1].alpha, 'Recog body alpha < Exec body alpha');
-		assert(strokes65.some(s => s.stroke === f2l1Col), 'F2L1 recog region draws diagonal hatch stroke');
+		const f2l1BodyRects = rects65.filter(r => r.h > 5 && r.w >= 5 && r.x >= 99 && r.x < 260);
+		assert.strictEqual(f2l1BodyRects.length, 2, 'F2L1 draws 2 body sub-splits (recog + exec)');
+		assert(Math.abs(f2l1BodyRects[0].x - 100) < 1 && Math.abs(f2l1BodyRects[0].w - 60) < 1, 'F2L1 recog spans 100..160px');
+		assert(Math.abs(f2l1BodyRects[1].x - 160) < 1 && Math.abs(f2l1BodyRects[1].w - 100) < 1, 'F2L1 exec spans 160..260px');
+		assert.strictEqual(f2l1BodyRects[1].fill, f2l1Col, 'F2L1 exec uses base step color');
+		assert(f2l1BodyRects[0].fill !== f2l1Col && !/ef4444/i.test(String(f2l1BodyRects[0].fill)), 'F2L1 recog uses slightly darker non-red shade');
+		assert.strictEqual(strokes65.filter(s => s.stroke === f2l1Col).length, 0, 'F2L1 recog draws clean solid fill without diagonal hatch');
 
 		const ollCol = recApi65.getTimelineStepColor('oll', fakeRec65, true);
-		const ollRects = rects65.filter(r => r.fill === ollCol && r.h > 5);
-		assert.strictEqual(ollRects.length, 2, 'OLL draws 2 body sub-splits (recog + exec)');
-		assert(Math.abs(ollRects[0].x - 260) < 1 && Math.abs(ollRects[0].w - 80) < 1, 'OLL recog spans 260..340px');
-		assert(Math.abs(ollRects[1].x - 340) < 1 && Math.abs(ollRects[1].w - 60) < 1, 'OLL exec spans 340..400px');
+		const ollBodyRects = rects65.filter(r => r.h > 5 && r.w >= 5 && r.x >= 259 && r.x < 400);
+		assert.strictEqual(ollBodyRects.length, 2, 'OLL draws 2 body sub-splits (recog + exec)');
+		assert(Math.abs(ollBodyRects[0].x - 260) < 1 && Math.abs(ollBodyRects[0].w - 80) < 1, 'OLL recog spans 260..340px');
+		assert(Math.abs(ollBodyRects[1].x - 340) < 1 && Math.abs(ollBodyRects[1].w - 60) < 1, 'OLL exec spans 340..400px');
+		assert.strictEqual(ollBodyRects[1].fill, ollCol, 'OLL exec uses base step color');
+		assert(ollBodyRects[0].fill !== ollCol, 'OLL recog uses slightly darker shade');
 
 		// Cross starts immediately (recog=0) -> only 1 solid exec body rect
 		const crossCol = recApi65.getTimelineStepColor('cross', fakeRec65, true);
@@ -4481,6 +4484,71 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] MoYu (WCU_MY3/MY22 2x2/MHC) & QiYi (QY-QYSC/Tornado V4 AI) BLE drivers, gyro, 2x2 & battery');
 	} catch (err) {
 		console.error('  [FAIL] MoYu & QiYi SmartCube drivers test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 67. Custom inspection count-up on right-side timer (#multiphase .activetimer) & custom Stackmat start/stop hold ms
+	try {
+		const env67 = createCsTimerEnv('lang/en-us.js');
+		const ctx67 = env67.ctx;
+		const pp67 = ctx67.__CSTIMER_PP__;
+
+		// A) Custom inspection count-up (useIns='ap', cstppInsTime=30) fixes negative right-side timer (#multiphase .activetimer)
+		ctx67.kernel.setProp('useIns', 'ap');
+		ctx67.kernel.setProp('cstppInsTime', 30);
+		ctx67.timer._setUseIns(true);
+		const mpDiv = ctx67.document.createElement('div');
+		mpDiv.id = 'multiphase';
+		const rightTimer = ctx67.document.createElement('div');
+		rightTimer.className = 'activetimer';
+		rightTimer.textContent = '-15';
+		mpDiv.appendChild(rightTimer);
+		env67.body.appendChild(mpDiv);
+		const tNow67 = ctx67.$.now();
+		ctx67.timer.startTime(tNow67);
+		ctx67.timer.status(-3);
+		ctx67.kernel.pushSignal('timerStatus', -3);
+		assert.strictEqual(rightTimer.textContent, '0', 'Right-side .activetimer count-up inspection rewritten from -15 to 0');
+		ctx67.timer.status(-1);
+		ctx67.kernel.pushSignal('timerStatus', -1);
+
+		// B) Custom Stackmat start/stop hold ms (700ms arm, 250ms stop)
+		const sm67 = pp67.smartCube.stackmatSim;
+		ctx67.kernel.setProp('input', 'g');
+		ctx67.kernel.setProp('giiGyroMode', 'on');
+		ctx67.kernel.setProp('giiStackmatSim', 'always');
+		ctx67.kernel.setProp('giiStackmatStartMs', 700);
+		ctx67.kernel.setProp('giiStackmatStopMs', 250);
+		const qT = { x: 0, y: 0, z: 0, w: 1 };
+		const qLift = { x: 0.15, y: 0, z: 0, w: Math.sqrt(1 - 0.15 * 0.15) };
+		const t0 = ctx67.$.now() + 50000;
+		sm67.onGyroSample(qT, t0);
+		ctx67.timer.status(-2);
+		ctx67.kernel.pushSignal('timerStatus', -2);
+		sm67.onGyroSample(qT, t0);
+		sm67.onGyroSample(qT, t0 + 500); // 500ms < 700ms -> must still be wait_table (NOT armed at old 420ms!)
+		assert.strictEqual(sm67.getState(), 'wait_table', 'Custom 700ms start hold does NOT arm at 500ms');
+		sm67.onGyroSample(qT, t0 + 720); // 720ms >= 700ms -> armed!
+		assert.strictEqual(sm67.getState(), 'armed', 'Custom 700ms start hold arms at 720ms');
+		sm67.onGyroSample(qLift, t0 + 800);
+		assert.strictEqual(sm67.getState(), 'solving', 'Lift starts solve');
+
+		const c67 = new ctx67.mathlib.CubieCube();
+		c67.selfMoveStr('R', false);
+		ctx67.GiikerCube.callback(c67.toFaceCube(), ['R '], [100, t0 + 900], 'GAN', '333');
+		ctx67.GiikerCube.callback(ctx67.mathlib.SOLVED_FACELET, ["R'"], [200, t0 + 1000], 'GAN', '333');
+		assert.strictEqual(sm67.getState(), 'solved_wait_table', 'Solved enters solved_wait_table');
+		sm67.onGyroSample(qT, t0 + 1050);
+		sm67.onGyroSample(qT, t0 + 1230); // 180ms < 250ms -> must NOT stop at old 160ms!
+		assert.strictEqual(sm67.getState(), 'solved_wait_table', 'Custom 250ms stop hold does NOT stop at 180ms');
+		sm67.onGyroSample(qT, t0 + 1320); // 270ms >= 250ms -> stops!
+		assert.strictEqual(sm67.getState(), 'idle', 'Custom 250ms stop hold stops at 270ms');
+
+		passed++;
+		console.log('  [PASS] Custom inspection count-up on right-side timer & configurable Stackmat start/stop hold ms');
+	} catch (err) {
+		console.error('  [FAIL] Custom inspection right timer & Stackmat start/stop ms test');
 		console.error(err);
 		process.exitCode = 1;
 	}

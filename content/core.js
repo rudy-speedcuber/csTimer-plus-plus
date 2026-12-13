@@ -743,32 +743,48 @@
 		var useInsProp = (typeof kernel !== 'undefined' && kernel.getProp) ? String(kernel.getProp('useIns', 'n') || 'n') : 'n';
 		if (!/^[ab]p$/.test(useInsProp)) return;
 		if (typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('timeU') === 'n') return;
-		var tick = function () {
-			if (!inspActive) {
-				inspCountupRaf = 0;
-				return;
-			}
+		var applyCountupText = function () {
+			if (!inspActive) return false;
 			var elMs = getRealInspectionElapsedMs();
 			if (elMs >= 0 && elMs < sec * 1000) {
-				var targetEl = null;
+				var wantTxt = String(Math.floor(elMs / 1000));
 				try {
+					var candidates = [];
+					if (document.querySelector) {
+						var rightActive = document.querySelector('#multiphase .activetimer');
+						if (rightActive) candidates.push(rightActive);
+						var anyActive = document.querySelector('.activetimer');
+						if (anyActive && candidates.indexOf(anyActive) === -1) candidates.push(anyActive);
+					}
+					var mp = document.getElementById('multiphase');
+					if (mp && mp.firstElementChild && candidates.indexOf(mp.firstElementChild) === -1) {
+						candidates.push(mp.firstElementChild);
+					}
 					var lcd = document.getElementById('lcd');
 					if (lcd) {
-						var spans = lcd.querySelectorAll ? lcd.querySelectorAll('span') : [];
-						if (spans && spans.length) {
-							targetEl = spans[0];
-						} else {
-							targetEl = lcd;
+						if (lcd.querySelectorAll) {
+							var spans = lcd.querySelectorAll('span');
+							if (spans && spans.length && candidates.indexOf(spans[0]) === -1) candidates.push(spans[0]);
+						}
+						if (candidates.indexOf(lcd) === -1) candidates.push(lcd);
+					}
+					for (var c = 0; c < candidates.length; c++) {
+						var el = candidates[c];
+						if (!el || el.textContent === undefined) continue;
+						var curTxt = String(el.textContent || '').trim();
+						if (/^-?\d+$/.test(curTxt)) {
+							if (curTxt !== wantTxt) el.textContent = wantTxt;
+							break;
 						}
 					}
 				} catch (e) {}
-				if (targetEl && targetEl.textContent !== undefined) {
-					var curTxt = String(targetEl.textContent || '').trim();
-					if (/^-?\d+$/.test(curTxt)) {
-						var wantTxt = String(Math.floor(elMs / 1000));
-						if (curTxt !== wantTxt) targetEl.textContent = wantTxt;
-					}
-				}
+			}
+			return true;
+		};
+		var tick = function () {
+			if (!applyCountupText()) {
+				inspCountupRaf = 0;
+				return;
 			}
 			if (typeof requestAnimationFrame === 'function') {
 				inspCountupRaf = requestAnimationFrame(tick);
@@ -776,6 +792,7 @@
 				inspCountupRaf = setTimeout(tick, 50);
 			}
 		};
+		applyCountupText();
 		if (typeof requestAnimationFrame === 'function') {
 			inspCountupRaf = requestAnimationFrame(tick);
 		} else {
@@ -1114,8 +1131,8 @@
 		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
-		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiGyroReset', 'giiStateReset',
-		'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
+		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs',
+		'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
 	];
 	var CUSTOM_VRCMP_SET = { beginner: 1, zz: 1, zzline: 1, '3bld': 1 };
 	var CUSTOM_SCRTYPE_SET = { crossprac: 1, xcrossprac: 1, f2lprac: 1 };
@@ -2664,7 +2681,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.1.0',
+		version: '1.1.1',
 		DEFAULT_VCUBE_BINDINGS: DEFAULT_VCUBE_BINDINGS,
 		normalizeVcubeMoveName: normalizeVcubeMoveName,
 		normalizeVcubeBindings: normalizeVcubeBindings,

@@ -7,7 +7,7 @@ Zero external servers, zero telemetry, zero CDNs — all 3D WebGL rendering, sol
 
 ## Download & Install / Скачать и установить
 
-👉 **[Download latest release (`csTimer++-v1.1.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+👉 **[Download latest release (`csTimer++-v1.1.1.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).
@@ -46,13 +46,6 @@ Zero external servers, zero telemetry, zero CDNs — all 3D WebGL rendering, sol
   - Full physical-key remapping (EN/RU layouts), `Space` binding, `Fw`/`Fw'`, `Rw/Lw/Uw/Dw/Fw` notation, `F`/`J` home-key highlights, and custom **Saved Presets**.
 - **Full Export / Import Compatibility**
   - Exports all extension settings, presets, inspection times, and compact v3 gyro recordings inside standard csTimer exports — while remaining 100% compatible with vanilla csTimer even when the extension is disabled.
-
----
-
-## Contributors / Контрибуторы
-
-- **[rudy-speedcuber](https://github.com/rudy-speedcuber)** — Creator, design, testing & maintainer.
-- **Antigravity (Google DeepMind)** — AI coding agent & co-developer (architecture, SmartCube BLE drivers, 3D WebGL & CubeDB reconstruction engine, test suite).
 
 ---
 

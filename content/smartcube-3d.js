@@ -1489,12 +1489,12 @@
 			smStillTimer = null;
 			if (!isStackmatSimOptionOn() || !smAnchorQuat) return;
 			var nowCs = csNow();
-			if (smState === 'wait_table' && (nowCs - smStillSince) >= SM_ARM_MS) {
+			if (smState === 'wait_table' && (nowCs - smStillSince) >= getStackmatStartMs()) {
 				smState = 'armed';
 				smArmedQuat = copyQuatObj(smAnchorQuat);
 				applyStackmatLcdColor('g');
 			} else if (smState === 'solved_wait_table') {
-				var reqStopMs = (smStopKind === 'plus2') ? SM_PLUS2_STOP_MS : SM_STOP_MS;
+				var reqStopMs = (smStopKind === 'plus2') ? getStackmatPlus2StopMs() : getStackmatStopMs();
 				if (smStopKind === 'plus2' && !isStackmatPlus2Enabled()) {
 					smState = 'solving';
 					smStopKind = 'ok';
@@ -1535,6 +1535,48 @@
 
 	function isStackmatPlus2Enabled() {
 		return (typeof kernel !== 'undefined' && kernel.getProp) ? !!kernel.getProp('giiStackmatPlus2', true) : true;
+	}
+
+	function getStackmatStartMs() {
+		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('giiStackmatStartMs', SM_ARM_MS) : SM_ARM_MS;
+		var n = parseInt(raw, 10);
+		if (!isFinite(n)) return SM_ARM_MS;
+		if (n < 100) return 100;
+		if (n > 3000) return 3000;
+		return n;
+	}
+
+	function getStackmatStopMs() {
+		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('giiStackmatStopMs', SM_STOP_MS) : SM_STOP_MS;
+		var n = parseInt(raw, 10);
+		if (!isFinite(n)) return SM_STOP_MS;
+		if (n < 50) return 50;
+		if (n > 2000) return 2000;
+		return n;
+	}
+
+	function getStackmatPlus2StopMs() {
+		return getStackmatStopMs() + 160;
+	}
+
+	function syncStackmatSubOptionsVisibility() {
+		if (typeof document === 'undefined' || !document.querySelectorAll) return;
+		var show = getStackmatSimMode() !== 'never';
+		var keys = ['giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs'];
+		for (var i = 0; i < keys.length; i++) {
+			var els = document.querySelectorAll('.opttable [name="' + keys[i] + '"]');
+			for (var j = 0; j < els.length; j++) {
+				var row = els[j].closest ? els[j].closest('tr') : null;
+				if (!row) {
+					var p = els[j].parentNode;
+					while (p && p.tagName !== 'TR') p = p.parentNode;
+					row = p;
+				}
+				if (row && row.style) {
+					row.style.display = show ? '' : 'none';
+				}
+			}
+		}
 	}
 
 	function isStackmatSimReady() {
@@ -1829,15 +1871,16 @@
 		if (smState === 'idle') return;
 
 		if (smState === 'wait_table') {
+			var armMs = getStackmatStartMs();
 			if (!smAnchorQuat) {
 				smAnchorQuat = copyQuatObj(q);
 				smStillSince = ts;
 				applyStackmatLcdColor('r');
-				scheduleStackmatStillTimer(SM_ARM_MS + 20);
+				scheduleStackmatStillTimer(armMs + 20);
 				return;
 			}
 			if (quatAngleRad(q, smAnchorQuat) <= SM_ARM_STILL_RAD) {
-				if ((ts - smStillSince) >= SM_ARM_MS) {
+				if ((ts - smStillSince) >= armMs) {
 					clearStackmatStillTimer();
 					smState = 'armed';
 					smArmedQuat = copyQuatObj(q);
@@ -1847,7 +1890,7 @@
 				smAnchorQuat = copyQuatObj(q);
 				smStillSince = ts;
 				applyStackmatLcdColor('r');
-				scheduleStackmatStillTimer(SM_ARM_MS + 20);
+				scheduleStackmatStillTimer(armMs + 20);
 			}
 		} else if (smState === 'armed') {
 			if (smArmedQuat && quatAngleRad(q, smArmedQuat) > SM_LIFT_RAD) {
@@ -1855,7 +1898,7 @@
 			}
 		} else if (smState === 'solved_wait_table') {
 			var reqRad = (smStopKind === 'plus2') ? SM_ARM_STILL_RAD : SM_STOP_STILL_RAD;
-			var reqMs = (smStopKind === 'plus2') ? SM_PLUS2_STOP_MS : SM_STOP_MS;
+			var reqMs = (smStopKind === 'plus2') ? getStackmatPlus2StopMs() : getStackmatStopMs();
 			if (!smAnchorQuat) {
 				smAnchorQuat = copyQuatObj(q);
 				smStillSince = ts;
@@ -2340,7 +2383,7 @@
 										if (activeSmartScene && !activeSmartScene._disposed && activeSmartScene.isGyroActive && activeSmartScene.isGyroActive()) {
 											smAnchorQuat = copyQuatObj(activeSmartScene.getDisplayQuatCopy());
 											smStillSince = csNow();
-											scheduleStackmatStillTimer(SM_STOP_MS + 20);
+											scheduleStackmatStillTimer(getStackmatStopMs() + 20);
 										} else {
 											smAnchorQuat = null;
 											smStillSince = 0;
@@ -2352,7 +2395,7 @@
 									if (activeSmartScene && !activeSmartScene._disposed && activeSmartScene.isGyroActive && activeSmartScene.isGyroActive()) {
 										smAnchorQuat = copyQuatObj(activeSmartScene.getDisplayQuatCopy());
 										smStillSince = csNow();
-										scheduleStackmatStillTimer(SM_STOP_MS + 20);
+										scheduleStackmatStillTimer(getStackmatStopMs() + 20);
 									} else {
 										smAnchorQuat = null;
 										smStillSince = 0;
@@ -2364,7 +2407,7 @@
 								if (activeSmartScene && !activeSmartScene._disposed && activeSmartScene.isGyroActive && activeSmartScene.isGyroActive()) {
 									smAnchorQuat = copyQuatObj(activeSmartScene.getDisplayQuatCopy());
 									smStillSince = csNow();
-									scheduleStackmatStillTimer(SM_PLUS2_STOP_MS + 20);
+									scheduleStackmatStillTimer(getStackmatPlus2StopMs() + 20);
 								} else {
 									smAnchorQuat = null;
 									smStillSince = 0;
@@ -2478,6 +2521,20 @@
 						? 'Если включено, постановка куба на стол за 1 ход внешней грани (1 HTM) от собранного останавливает таймер со штрафом +2. Отключите, чтобы остановка срабатывала только на полностью собранном кубе.'
 						: 'When enabled, placing the cube on the table 1 outer face turn (1 HTM) away from solved stops the timer with a +2 penalty. Disable to stop only when fully solved.'
 				);
+				CSTPP.registerOptionHelp(
+					'giiStackmatStartMs',
+					isRuOpt ? 'Время старта стакмата (мс)' : 'Stackmat start time (ms)',
+					isRuOpt
+						? 'Сколько миллисекунд куб должен неподвижно лежать на столе для готовности старта (зелёный таймер). По умолчанию 420 мс.'
+						: 'Milliseconds the cube must remain motionless on the table to arm the timer (green LCD) before lift-off. Default 420 ms.'
+				);
+				CSTPP.registerOptionHelp(
+					'giiStackmatStopMs',
+					isRuOpt ? 'Время остановки стакмата (мс)' : 'Stackmat stop time (ms)',
+					isRuOpt
+						? 'Сколько миллисекунд собранный куб должен неподвижно лежать на столе для остановки таймера (время фиксируется по моменту касания стола). По умолчанию 160 мс.'
+						: 'Milliseconds the solved cube must remain motionless on the table to stop the timer (time is stamped retroactively at touchdown). Default 160 ms.'
+				);
 			}
 			kernel.regProp(
 				'vrc',
@@ -2549,6 +2606,32 @@
 				[true],
 				1
 			);
+			kernel.regProp(
+				'vrc',
+				'giiStackmatStartMs',
+				2,
+				isRuOpt ? 'Время старта стакмата (мс)' : 'Stackmat start time (ms)',
+				[SM_ARM_MS, 100, 3000],
+				1
+			);
+			kernel.regProp(
+				'vrc',
+				'giiStackmatStopMs',
+				2,
+				isRuOpt ? 'Время остановки стакмата (мс)' : 'Stackmat stop time (ms)',
+				[SM_STOP_MS, 50, 2000],
+				1
+			);
+		}
+
+		// Show/hide Stackmat sub-options dynamically whenever csTimer's Options dialog opens
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppSmOptDlg', 'dialog', function (sig, val) {
+				if (val === 'option') {
+					syncStackmatSubOptionsVisibility();
+					setTimeout(syncStackmatSubOptionsVisibility, 0);
+				}
+			});
 		}
 
 		// Persist recorded gyro orientations whenever csTimer saves a SmartCube solve
@@ -2562,6 +2645,9 @@
 				if (val && val[0] === 'giiIncInsp' && !isIncludeInspectionEnabled()) {
 					resetInspGyroRec();
 				}
+				if (val && val[0] === 'giiStackmatSim') {
+					syncStackmatSubOptionsVisibility();
+				}
 				if (!isStackmatSimOptionOn() && smState !== 'idle') {
 					resetStackmatSim();
 				} else if (val && val[0] === 'giiStackmatPlus2' && !isStackmatPlus2Enabled() &&
@@ -2572,7 +2658,7 @@
 					smAnchorQuat = null;
 					smStillSince = 0;
 				}
-			}, /^(?:giiGyroMode|giiGyroDriftComp|giiIncInsp|giiStackmatSim|giiStackmatPlus2|input|scrType)$/);
+			}, /^(?:giiGyroMode|giiGyroDriftComp|giiIncInsp|giiStackmatSim|giiStackmatPlus2|giiStackmatStartMs|giiStackmatStopMs|input|scrType)$/);
 			kernel.regListener('cstppGyroScr', 'scramble', syncGyroEnabledState);
 			kernel.regListener('cstppGyroScrX', 'scrambleX', syncGyroEnabledState);
 			kernel.regListener('cstppGyroRec', 'time', function (sig, val) {
@@ -2639,7 +2725,7 @@
 							if (activeSmartScene && !activeSmartScene._disposed && activeSmartScene.isGyroActive && activeSmartScene.isGyroActive()) {
 								smAnchorQuat = copyQuatObj(activeSmartScene.getDisplayQuatCopy());
 								smStillSince = smReadyWall;
-								scheduleStackmatStillTimer(SM_ARM_MS + 20);
+								scheduleStackmatStillTimer(getStackmatStartMs() + 20);
 							} else {
 								smAnchorQuat = null;
 								smStillSince = 0;

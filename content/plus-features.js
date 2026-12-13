@@ -970,7 +970,7 @@
 
 		// Auto-tag skips, X-Cross / XX-Cross / XXX-Cross / F2L Skip, and Optimal Cross into solve comments
 		// Strictly skipped on partial-stage trainers (Cross/X-Cross/F2L/OLL/PLL/ZBLL/CMLL drills) so they never get fake LL Skip tags!
-		var PARTIAL_TRAINER_RE = /^(?:crossprac|xcrossprac|f2lprac|oll|pll|zbll|cmll|coll|cll|eols|wvls|zbls|f2l|lsll2|ll|2gll|333lse|333edges|333corners|333cmll|ell|ble|cls|vls|ttll|sbrx)$/i;
+		var PARTIAL_TRAINER_RE = /^(?:crossprac|xcrossprac|f2lprac|weakalg|algdrill|oll|pll|zbll|cmll|coll|cll|eols|wvls|zbls|f2l|lsll2|ll|2gll|333lse|333edges|333corners|333cmll|ell|ble|cls|vls|ttll|sbrx)$/i;
 		function tryAutoTagLatestSolve(expectedScr) {
 			try {
 				if (!kernel.getProp('cstppAutoTag', true)) return false;

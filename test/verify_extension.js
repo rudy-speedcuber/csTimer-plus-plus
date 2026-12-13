@@ -3847,7 +3847,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.2.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.2.1', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3862,7 +3862,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.2.0', 'Popup displays version v1.2.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.2.1', 'Popup displays version v1.2.1');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4640,6 +4640,99 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] v1.2.0: csTimer++ scramble group, Weakest Alg, Alg Drill, Copy Text, GoCube/Giiker, Metronome & Backups');
 	} catch (err) {
 		console.error('  [FAIL] v1.2.0 features test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 69. v1.2.1 audit fixes: scrMgr.getExtra case chips, wide/slice alg inversion, Export/Import drill+tools, Backup v2 properties, GoCube/Giiker malformed guards
+	try {
+		const env69 = createCsTimerEnv('lang/en-us.js');
+		const ctx69 = env69.ctx;
+		const pp69 = ctx69.__CSTIMER_PP__;
+
+		// A) Custom Alg Drill inversion with wide (Rw / lowercase r), slice (M2), and rotations (x)
+		const wideAlg = "r U R' U' r' F R F'";
+		const wideScr = pp69.crossPractice.invertAlgToScramble(wideAlg);
+		assert(wideScr && wideScr.length > 0, 'invertAlgToScramble supports lowercase wide moves r/r\'');
+		const cW = new ctx69.mathlib.CubieCube();
+		wideScr.split(/\s+/).forEach(m => cW.selfMoveStr(m, false));
+		"Rw U R' U' Rw' F R F'".split(/\s+/).forEach(m => cW.selfMoveStr(m, false));
+		assert.strictEqual(cW.toFaceCube(), ctx69.mathlib.SOLVED_FACELET, 'Applying Rw wide alg after inverted setup solves cube');
+
+		const sliceAlg = "M2 U M2 U2 M2 U M2";
+		const sliceScr = pp69.crossPractice.invertAlgToScramble(sliceAlg);
+		assert(sliceScr && sliceScr.length > 0, 'invertAlgToScramble supports M2 slice moves');
+		const cS = new ctx69.mathlib.CubieCube();
+		sliceScr.split(/\s+/).forEach(m => cS.selfMoveStr(m, false));
+		sliceAlg.split(/\s+/).forEach(m => cS.selfMoveStr(m, false));
+		assert.strictEqual(cS.toFaceCube(), ctx69.mathlib.SOLVED_FACELET, 'Applying M2 H-perm after inverted setup solves cube');
+
+		// B) scrMgr.getExtra(key, 0) populates case names even when scrMgr.scramblers[key] is a bare function (real csTimer!)
+		ctx69.scrMgr.scramblers['pll'] = (t, l, id) => "R U R' U'";
+		ctx69.scrMgr.getExtra = (k, idx) => (k === 'pll' && idx === 0) ? ['H', 'Z', 'Ua', 'Ub'] : null;
+		pp69.crossPractice.saveDrillConfig({ mode: 'set', set: 'PLL', selectedIds: [2] });
+		const pllScr69 = pp69.crossPractice.generateAlgDrillScramble();
+		assert(pllScr69 && pllScr69.length > 0, 'Alg Drill generates scramble with real csTimer getExtra API');
+		assert.strictEqual(pp69.crossPractice.getDrillStats().lastCase, 'PLL Ua', 'scrMgr.getExtra resolves exact case name PLL Ua');
+
+		// C) Export / Import preserves config.drill & config.tools
+		pp69.updateConfig('tools', { enabled: ['image', 'trend', 'solvers', 'cstpp_algstat'] });
+		const expEntry69 = pp69.exportExtensionStateEntry();
+		assert(expEntry69[0].drill && expEntry69[0].drill.set === 'PLL', 'Export includes config.drill');
+		assert(expEntry69[0].tools && Array.isArray(expEntry69[0].tools.enabled) && expEntry69[0].tools.enabled.length === 4, 'Export includes config.tools');
+		pp69.updateConfig('tools', { enabled: null });
+		pp69.updateConfig('drill', { mode: 'custom', set: 'OLL', selectedIds: [] });
+		let imported69 = null;
+		ctx69.storage.importAll = (obj) => { imported69 = obj; return Promise.resolve(); };
+		// Re-run import hook via fresh env to verify applyImportedExtensionState
+		const env69b = createCsTimerEnv('lang/en-us.js');
+		await env69b.ctx.storage.importAll({ session_cstpp_state: expEntry69, session1: [] });
+		const cfg69b = env69b.ctx.__CSTIMER_PP__.getConfig();
+		assert.strictEqual(cfg69b.drill.set, 'PLL', 'Import restores config.drill');
+		assert.strictEqual(cfg69b.tools.enabled.length, 4, 'Import restores config.tools');
+
+		// D) Local Auto-Backup v2 preserves & restores localStorage.properties (sessionN & sessionData) BEFORE storage.importAll
+		ctx69.localStorage['properties'] = JSON.stringify({ sessionN: 3, session: 2, sessionData: '{"1":{"name":"3x3"},"2":{"name":"OH"},"3":{"name":"BLD"}}' });
+		ctx69.storage.exportAll = () => Promise.resolve({ session1: [[[0, 9000], "R U", '', 1700000000]], session2: [[[0, 14000], "F R", '', 1700000001]] });
+		let capturedSnaps69 = [];
+		ctx69.window.postMessage = (msg) => {
+			if (msg && msg.__cstppBridge && msg.type === 'save_backup_snapshot') capturedSnaps69.push(msg.data.snapshot);
+		};
+		await pp69.backups.create('manual');
+		assert.strictEqual(capturedSnaps69.length, 1, 'Backup v2 snapshot captured');
+		// Simulate cache wipe before restore
+		ctx69.localStorage['properties'] = '{}';
+		ctx69.kernel.setProp('sessionN', 1);
+		let sessionNAtImportTime = null;
+		ctx69.storage.importAll = (obj) => {
+			sessionNAtImportTime = ctx69.kernel.getProp('sessionN');
+			imported69 = obj;
+			return Promise.resolve();
+		};
+		const okRest69 = await pp69.backups.restore(capturedSnaps69[0]);
+		assert.strictEqual(okRest69, true, 'Backup v2 restore returns true');
+		assert.strictEqual(sessionNAtImportTime, 3, 'Backup v2 restores sessionN=3 BEFORE calling storage.importAll');
+		assert.strictEqual(JSON.parse(ctx69.localStorage['properties']).sessionN, 3, 'Backup v2 restores localStorage.properties');
+		assert(imported69 && imported69.session2 && imported69.session2.length === 1, 'Backup v2 restores multi-session payload');
+
+		// E) GoCube invalid facelet guard & Giiker truncated packet guard
+		let cbCnt69 = 0;
+		const origCb69 = ctx69.GiikerCube.callback;
+		ctx69.GiikerCube.callback = function () { cbCnt69++; return origCb69.apply(this, arguments); };
+		pp69.moyuQiyiDriver.gocube.resetTestState();
+		const badGc = [0x2a, 58, 2];
+		for (let i = 0; i < 54; i++) badGc.push(0); // all B -> impossible cube state!
+		let badSum = 0; for (const b of badGc) badSum += b;
+		badGc.push(badSum & 0xFF, 0x0d, 0x0a);
+		pp69.moyuQiyiDriver.gocube.parseData(new DataView(new Uint8Array(badGc).buffer), 'GoCube_BAD');
+		assert.strictEqual(cbCnt69, 0, 'GoCube rejects invalid msgType 2 facelet without firing callback');
+		const truncGiiker = pp69.moyuQiyiDriver.giiker.parseState(new DataView(new Uint8Array(10).buffer));
+		assert.strictEqual(truncGiiker, null, 'Giiker rejects truncated <20-byte BLE packet safely');
+
+		passed++;
+		console.log('  [PASS] v1.2.1 audit fixes: wide/slice drill inversion, getExtra chips, drill/tools export, Backup v2 properties, BLE guards');
+	} catch (err) {
+		console.error('  [FAIL] v1.2.1 audit fixes test');
 		console.error(err);
 		process.exitCode = 1;
 	}

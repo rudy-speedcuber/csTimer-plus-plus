@@ -117,11 +117,17 @@
 
 	function getSetScramblerInfo(caseSet) {
 		var key = String(caseSet || 'PLL').toLowerCase();
-		if (typeof scrMgr !== 'undefined' && scrMgr.scramblers && scrMgr.scramblers[key]) {
-			var entry = scrMgr.scramblers[key];
+		if (typeof scrMgr !== 'undefined') {
+			var entry = scrMgr.scramblers ? scrMgr.scramblers[key] : null;
 			var fn = Array.isArray(entry) ? entry[0] : (typeof entry === 'function' ? entry : null);
-			var meta = Array.isArray(entry) && Array.isArray(entry[1]) ? entry[1] : null;
-			var names = (meta && Array.isArray(meta[0])) ? meta[0] : null;
+			var names = null;
+			if (typeof scrMgr.getExtra === 'function') {
+				var ex = scrMgr.getExtra(key, 0);
+				if (Array.isArray(ex) && ex.length > 0) names = ex;
+			}
+			if (!names && Array.isArray(entry) && Array.isArray(entry[1]) && Array.isArray(entry[1][0])) {
+				names = entry[1][0];
+			}
 			return { key: key, fn: fn, names: names };
 		}
 		return { key: key, fn: null, names: null };
@@ -157,15 +163,13 @@
 		var valid = 0;
 		for (var i = 0; i < tokens.length; i++) {
 			var tok = tokens[i];
-			if (/^[URFDLB][2']?$/.test(tok)) {
+			var lowWide = /^([rludfb])([2']?)$/.exec(tok);
+			if (lowWide) {
+				tok = lowWide[1].toUpperCase() + 'w' + lowWide[2];
+			}
+			if (/^(?:[URFDLB]w?|[MESxyz])[2']?$/.test(tok)) {
 				cc.selfMoveStr(tok, false);
 				valid++;
-			} else if (/^([URFDLB]w|[rludfbMESxyz])[2']?$/.test(tok) && typeof cubeutil !== 'undefined' && cubeutil.parseScramble) {
-				var parsed = cubeutil.parseScramble(tok, 'URFDLB');
-				if (parsed && parsed.length) {
-					cc.selfMoveStr(tok, false);
-					valid++;
-				}
 			}
 		}
 		if (valid === 0) return null;
@@ -536,9 +540,9 @@
 					customAlg: ta.value
 				});
 			}
-			// Generate a fresh scramble immediately with updated settings
+			// Generate a fresh scramble immediately with updated settings via csTimer's native ctrl signal
 			if (typeof kernel !== 'undefined' && kernel.pushSignal) {
-				kernel.pushSignal('scrambleX', [activeType, generateForType(activeType)]);
+				kernel.pushSignal('ctrl', ['scramble', 'next']);
 			}
 		};
 

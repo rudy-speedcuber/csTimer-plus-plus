@@ -1309,6 +1309,8 @@
 			v: 1,
 			version: CSTPP.version,
 			vcube: snap.vcube,
+			drill: snap.drill,
+			tools: snap.tools,
 			props: collectExtensionProps()
 		}];
 	}
@@ -1334,6 +1336,14 @@
 		}
 		if (st && st.vcube && typeof st.vcube === 'object') {
 			mergeIncoming({ vcube: st.vcube });
+			changedCfg = true;
+		}
+		if (st && st.drill && typeof st.drill === 'object') {
+			mergeIncoming({ drill: st.drill });
+			changedCfg = true;
+		}
+		if (st && st.tools && typeof st.tools === 'object') {
+			mergeIncoming({ tools: st.tools });
 			changedCfg = true;
 		}
 
@@ -2478,6 +2488,7 @@
 				return;
 			}
 			var toMoveFix = genState ? checkInSeq(state, genState, genScr, puzzle) : null;
+			var regenedFix = false;
 			if (toMoveFix == null && typeof scramble_333 !== 'undefined' && scramble_333.genFacelet) {
 				genState = new CubieCube();
 				genState.init(state.ca, state.ea);
@@ -2488,9 +2499,10 @@
 				var gen = scramble_333.genFacelet(toSolve.toFaceCube());
 				genScr = cubeutil.parseScramble(gen, 'URFDLB');
 				toMoveFix = checkInSeq(state, genState, genScr, puzzle);
+				regenedFix = true;
 			}
 			if (toMoveFix != null) {
-				if (soundOn && !lastScrWasWrong) {
+				if (soundOn && (!lastScrWasWrong || regenedFix)) {
 					playOfflineTone(250, 75, 0.08, 'triangle');
 				}
 				lastScrWasWrong = true;
@@ -2825,7 +2837,15 @@
 					solveCount += data[k].length;
 				}
 			}
-			var jsonStr = JSON.stringify(data);
+			var propsObj = null;
+			try {
+				var rawP = typeof localStorage !== 'undefined' && localStorage['properties'];
+				if (rawP && typeof rawP === 'string' && rawP.charCodeAt(0) === 123) {
+					propsObj = JSON.parse(rawP);
+				}
+			} catch (e) {}
+			var bundle = { v: 2, sessions: data, properties: propsObj };
+			var jsonStr = JSON.stringify(bundle);
 			var compressed = (typeof LZString !== 'undefined' && LZString.compressToUTF16)
 				? LZString.compressToUTF16(jsonStr) : jsonStr;
 			var snap = {
@@ -2918,7 +2938,21 @@
 				? LZString.decompressFromUTF16(snap.payload) : snap.payload;
 			var obj = JSON.parse(raw);
 			if (!obj || typeof obj !== 'object') return Promise.resolve(false);
-			return Promise.resolve(storage.importAll(obj)).then(function () {
+			var sessionsObj = (obj.v === 2 && obj.sessions && typeof obj.sessions === 'object') ? obj.sessions : obj;
+			var propsObj = (obj.v === 2 && obj.properties && typeof obj.properties === 'object') ? obj.properties : null;
+			if (propsObj) {
+				try {
+					if (typeof localStorage !== 'undefined') {
+						localStorage['properties'] = JSON.stringify(propsObj);
+					}
+					if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+						if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
+						if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
+						if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
+					}
+				} catch (e) {}
+			}
+			return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
 				return true;
 			}, function () { return false; });
 		} catch (e) {
@@ -3146,7 +3180,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.2.0',
+		version: '1.2.1',
 		metronome: {
 			start: startMetronome,
 			stop: stopMetronome,

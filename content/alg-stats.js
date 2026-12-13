@@ -373,7 +373,13 @@
 			for (var i = 0; i < toolMenuInstances.length; i++) {
 				var inst = toolMenuInstances[i];
 				if (inst && Array.isArray(inst.data) && typeof inst.reset === 'function') {
-					var curVal = inst.select1 ? inst.select1.val() : null;
+					var curVal = null;
+					if (inst.select2 && inst.select2.val && inst.select2.is && inst.select2.is(':visible')) {
+						curVal = inst.select2.val();
+					} else if (inst.select1 && inst.select1.val) {
+						var v1 = inst.select1.val();
+						if (v1 != null && !/^\d+$/.test(String(v1))) curVal = v1;
+					}
 					inst.reset(curVal);
 				}
 			}

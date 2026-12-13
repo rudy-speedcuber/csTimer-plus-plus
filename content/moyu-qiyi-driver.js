@@ -1162,7 +1162,7 @@
 					}
 					lastTs = ts;
 				} else if (opcode === 0x3) { // state change
-					var needsAck = msg.length <= 91 || msg[91] !== 0;
+					var needsAck = msg.length > 91 && msg[91] !== 0;
 					if (needsAck && _chrct_cube && _gatt) {
 						sendMessage(msg.slice(2, 7)).catch($.noop);
 					}
@@ -1410,10 +1410,13 @@
 					}
 					var newFacelet = facelet.join('');
 					if (!hasInitState || newFacelet !== curFacelet) {
-						hasInitState = true;
-						curFacelet = newFacelet;
-						prevCubie.fromFacelet(newFacelet);
-						GiikerCube.callback(newFacelet, [], [locTime, locTime], _deviceName, '333');
+						var checkCc = new mathlib.CubieCube();
+						if (checkCc.fromFacelet(newFacelet) !== -1) {
+							hasInitState = true;
+							curFacelet = newFacelet;
+							prevCubie = checkCc;
+							GiikerCube.callback(newFacelet, [], [locTime, locTime], _deviceName, '333');
+						}
 					}
 				} else if (msgType === 5) { // Battery level
 					resolveBatteryLevel(value.getUint8(3));
@@ -1563,6 +1566,7 @@
 			}
 
 			function parseState(value) {
+				if (!value || value.byteLength < 20) return null;
 				var locTime = $.now();
 				var valhex = toHexVal(value);
 				var eo = [];
@@ -1583,7 +1587,9 @@
 				var moves = valhex.slice(32, 40);
 				var prevMoves = [];
 				for (var k = 0; k < moves.length; k += 2) {
-					prevMoves.push('BDLURF'.charAt(moves[k] - 1) + " 2'".charAt((moves[k + 1] - 1) % 7));
+					if (moves[k] >= 1 && moves[k] <= 6 && moves[k + 1] >= 1) {
+						prevMoves.push('BDLURF'.charAt(moves[k] - 1) + " 2'".charAt((moves[k + 1] - 1) % 7));
+					}
 				}
 				GiikerCube.callback(facelet, prevMoves, [locTime, locTime], deviceName, '333');
 				return [facelet, prevMoves];
@@ -1609,7 +1615,7 @@
 					return _chrct.readValue();
 				}).then(function (value) {
 					var initState = parseState(value);
-					if (initState[0] != kernel.getProp('giiSolved', mathlib.SOLVED_FACELET)) {
+					if (initState && initState[0] != kernel.getProp('giiSolved', mathlib.SOLVED_FACELET)) {
 						var rst = kernel.getProp('giiRST');
 						if (rst == 'a' || (rst == 'p' && confirm(typeof CONFIRM_GIIRST !== 'undefined' ? CONFIRM_GIIRST : 'Mark cube as solved?'))) {
 							giikerutil.markSolved();
@@ -1685,6 +1691,7 @@
 			});
 
 			return {
+				parseState: parseState,
 				resetTestState: clear
 			};
 		})();

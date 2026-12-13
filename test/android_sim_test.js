@@ -47,7 +47,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.2.0',
+	version: '1.2.1',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -272,7 +272,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.2.0') throw new Error('Expected version 1.2.0, got ' + info.version);
+			if (info.version !== '1.2.1') throw new Error('Expected version 1.2.1, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -1009,7 +1009,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.2.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.2.1' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}
@@ -1022,7 +1022,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (idleActs !== 'connect_cube,open_options') throw new Error('Expected connect_cube,open_options, got ' + idleActs);
 
 			// 2) Live push to connected SmartCube state -> switches cleanly to Battery + Reset Gyro / Reset State
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.2.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 82, name: 'GAN12ui', isRu: true, version: '1.2.1', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			await sleep(80);
 			const p = await cdp.eval(`(() => {
 				const name = document.getElementById('cube-name').textContent;
@@ -1060,7 +1060,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (after.actions.join(',') !== 'reset_gyro,reset_state') throw new Error('Wrong actions: ' + JSON.stringify(after));
 
 			// Also verify 0 sentinel renders "…", NEVER "0%"!
-			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.2.0', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
+			await cdp.eval(`window.__ON_MSG({ type: 'cube_battery_state', data: { onCsTimer: true, connected: true, level: 0, name: 'GAN12ui', isRu: true, version: '1.2.1', theme: window.__MOCK_BAT.theme } }, { tab: { id: 1 } })`);
 			const zeroPct = await cdp.eval(`document.getElementById('bat-pct').textContent`);
 			if (zeroPct !== '…') throw new Error('0 sentinel rendered as ' + zeroPct + ' instead of …');
 		});
@@ -1191,6 +1191,96 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			console.log('         MoYu & QiYi live E2E:', JSON.stringify(res));
 			if (!res || !res.ok) {
 				throw new Error('MoYu & QiYi E2E check failed: ' + JSON.stringify(res));
+			}
+		});
+
+		await runTest('Android 10: csTimer++ scramble group (Alg Drill 21 PLL chips + custom alg OK), Tools manager live switch & count-up inspection', async () => {
+			// 1) Select csTimer++ -> Alg Drill, open gear dialog, verify all 21 PLL chips populated via scrMgr.getExtra('pll', 0)
+			const drillCheck = await cdp.eval(`(function () {
+				var selects = document.querySelectorAll('#scrambleDiv select');
+				var grpIdx = -1;
+				for (var i = 0; i < selects[0].options.length; i++) {
+					if (selects[0].options[i].textContent === 'csTimer++') { grpIdx = i; break; }
+				}
+				if (grpIdx === -1) return { ok: false, err: 'csTimer++ group missing' };
+				selects[0].selectedIndex = grpIdx;
+				$(selects[0]).trigger('change');
+				selects = document.querySelectorAll('#scrambleDiv select');
+				var subOpts = Array.from(selects[1].options).map(function (o) { return o.value; });
+				selects[1].value = 'algdrill';
+				$(selects[1]).trigger('change');
+				var gearBtn = document.querySelector('.cstpp-drill-cfg-btn');
+				var gearVisible = !!(gearBtn && gearBtn.style.display !== 'none');
+				if (gearBtn) gearBtn.click();
+				var chips = document.querySelectorAll('.cstpp-drill-chip');
+				var chipCount = chips.length;
+				// Switch to Custom mode, enter wide alg "r U R' U' r' F R F'", click OK
+				var modeSel = document.querySelector('.cstpp-drill-dlg select');
+				var ta = document.querySelector('.cstpp-drill-ta');
+				if (modeSel && ta) {
+					modeSel.value = 'custom';
+					modeSel.dispatchEvent(new Event('change'));
+					ta.value = "r U R' U' r' F R F'";
+				}
+				var scrBefore = (document.querySelector('#cstpp-scr-view') || document.getElementById('scrambleTxt')).textContent.trim();
+				var okBtn = Array.from(document.querySelectorAll('.dialog input[type="button"]')).find(function (b) { return /ok/i.test(b.value); });
+				if (okBtn) okBtn.click();
+				return { ok: true, subOpts: subOpts, gearVisible: gearVisible, chipCount: chipCount, scrBefore: scrBefore };
+			})()`);
+			await sleep(180);
+			const scrAfter = await cdp.eval(`(document.querySelector('#cstpp-scr-view') || document.getElementById('scrambleTxt')).textContent.trim()`);
+			console.log('         Alg Drill real Chromium E2E:', JSON.stringify(Object.assign({}, drillCheck, { scrAfter })));
+			if (!drillCheck.ok || !drillCheck.gearVisible || drillCheck.chipCount !== 21 ||
+				drillCheck.subOpts.join(',') !== 'crossprac,xcrossprac,f2lprac,weakalg,algdrill' || !scrAfter) {
+				throw new Error('Alg Drill E2E check failed: ' + JSON.stringify({ drillCheck, scrAfter }));
+			}
+
+			// 2) Tools visibility manager live toggle: default all (~19) -> Minimal (4) -> Enable all (~19)
+			const toolsCheck = await cdp.eval(`(function () {
+				var sel = document.querySelector('#toolsDiv select');
+				var initialCount = sel ? sel.options.length : 0;
+				window.__CSTIMER_PP__.algStats.openToolsManagerDialog();
+				var minBtn = Array.from(document.querySelectorAll('.cstpp-tools-mgr-bar button')).find(function (b) { return /Minimal|Минимум/i.test(b.textContent); });
+				if (minBtn) minBtn.click();
+				var okBtn1 = Array.from(document.querySelectorAll('.dialog input[type="button"]')).find(function (b) { return /ok/i.test(b.value); });
+				if (okBtn1) okBtn1.click();
+				var minCount = sel ? sel.options.length : 0;
+				window.__CSTIMER_PP__.algStats.openToolsManagerDialog();
+				var allBtn = Array.from(document.querySelectorAll('.cstpp-tools-mgr-bar button')).find(function (b) { return /Enable all|Включить все/i.test(b.textContent); });
+				if (allBtn) allBtn.click();
+				var okBtn2 = Array.from(document.querySelectorAll('.dialog input[type="button"]')).find(function (b) { return /ok/i.test(b.value); });
+				if (okBtn2) okBtn2.click();
+				var restoredCount = sel ? sel.options.length : 0;
+				return { initialCount: initialCount, minCount: minCount, restoredCount: restoredCount };
+			})()`);
+			console.log('         Tools manager live E2E:', JSON.stringify(toolsCheck));
+			if (toolsCheck.initialCount < 10 || toolsCheck.minCount !== 4 || toolsCheck.restoredCount !== toolsCheck.initialCount) {
+				throw new Error('Tools visibility manager live switch failed: ' + JSON.stringify(toolsCheck));
+			}
+
+			// 3) Custom count-up inspection (useIns='ap', cstppInsTime=30) never shows negative on LCD or right-side .activetimer
+			await cdp.eval(`(function () {
+				if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+				kernel.setProp('scrType', '333');
+				kernel.setProp('input', 't');
+				kernel.setProp('useIns', 'ap');
+				kernel.setProp('cstppInsTime', 30);
+				timer.keyboard.onkeydown(32, {});
+				timer.keyboard.onkeyup(32, {});
+			})()`);
+			await sleep(220);
+			const insTexts = await cdp.eval(`(function () {
+				var lcd = document.getElementById('lcd');
+				var act = Array.from(document.querySelectorAll('.activetimer')).map(function (el) { return el.textContent.trim(); });
+				timer.keyboard.onkeydown(27, {});
+				timer.keyboard.onkeyup(27, {});
+				kernel.setProp('useIns', 'n');
+				kernel.setProp('cstppInsTime', 15);
+				return { lcd: lcd ? lcd.textContent.trim() : '', act: act };
+			})()`);
+			console.log('         Custom count-up inspection E2E:', JSON.stringify(insTexts));
+			if (insTexts.lcd.indexOf('-') !== -1 || insTexts.act.some(function (t) { return t.indexOf('-') !== -1; })) {
+				throw new Error('Custom count-up inspection displayed negative number: ' + JSON.stringify(insTexts));
 			}
 		});
 

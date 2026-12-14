@@ -6029,6 +6029,8 @@
 			highlightMove(curStep);
 		});
 		methodSel.addEventListener('change', function () {
+			inlineEditStepIdx = -1;
+			activeRotEditIdx = -1;
 			activeMethod = methodSel.value || 'cfop';
 			rec.method = activeMethod;
 			rec.zzVariant = activeMethod === 'zz' ? detectZzVariant(rec.scramble, rec.moves) : null;
@@ -6369,6 +6371,16 @@
 				(tgt.tagName === 'INPUT' && tgt !== slider && !/^(button|submit|reset|range)$/i.test(tgt.type || '')))) {
 				return;
 			}
+			if (tgt === speedSlider && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+				return;
+			}
+			if (e.code === 'Escape' && activeRotEditIdx >= 0) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				activeRotEditIdx = -1;
+				renderAlgBox();
+				return;
+			}
 			if (e.code === 'Space') {
 				e.preventDefault();
 				e.stopImmediatePropagation();
@@ -6489,6 +6501,14 @@
 				openCubeDbModal(timeObj[1] || '', timeObj[4][0], { timeObj: timeObj, idx: idx });
 			}, 0);
 		});
+
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppReconsDlgClose', 'dialog', function (sig, val) {
+				if (activePlayer && val !== 'cstpp-recons') {
+					cleanupActivePlayer();
+				}
+			});
+		}
 
 		if (CSTPP.on) {
 			CSTPP.on('gyroStoreUpdated', clearStmCache);

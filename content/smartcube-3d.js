@@ -1518,7 +1518,18 @@
 			clearPendingCoreComp();
 			if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
 			disposeCubeMeshes();
-			renderer.dispose();
+			try { renderer.dispose(); } catch (e) {}
+			// Explicitly release the browser WebGL context slot so opening many reconstruction
+			// modals never triggers "Too many active WebGL contexts. Oldest context will be lost."
+			try {
+				if (typeof renderer.forceContextLoss === 'function') {
+					renderer.forceContextLoss();
+				} else if (typeof renderer.getContext === 'function') {
+					var glCtx = renderer.getContext();
+					var loseExt = glCtx && typeof glCtx.getExtension === 'function' ? glCtx.getExtension('WEBGL_lose_context') : null;
+					if (loseExt && typeof loseExt.loseContext === 'function') loseExt.loseContext();
+				}
+			} catch (e) {}
 		};
 
 		this.createPuzzleProxy = function () {

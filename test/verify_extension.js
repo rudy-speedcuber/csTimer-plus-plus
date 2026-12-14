@@ -61,7 +61,7 @@ test('manifest.json is valid MV3 and all referenced files exist and parse cleanl
 });
 
 // Build a clean sandbox mimicking UNMODIFIED csTimer globals
-function createCsTimerEnv(langFile) {
+function createCsTimerEnv(langFile, opts) {
 	function makeEl(tag) {
 		const el = {
 			tagName: tag.toUpperCase(),
@@ -390,6 +390,9 @@ function createCsTimerEnv(langFile) {
 		exportAll: () => Promise.resolve({ session1: [] }),
 		importAll: () => Promise.resolve()
 	};
+	if (opts && typeof opts.preInit === 'function') {
+		opts.preInit(ctx, props);
+	}
 
 	for (const f of [
 		'content/three-gl.js',
@@ -3887,7 +3890,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.3.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.3.1', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3902,7 +3905,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.3.0', 'Popup displays version v1.3.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.3.1', 'Popup displays version v1.3.1');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -5250,14 +5253,108 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		const cssSrc77 = fs.readFileSync(path.join(EXT_DIR, 'content', 'styles.css'), 'utf8');
 		assert(scSrc77.includes('ensureSmart3DMounted'), 'smartcube-3d.js includes ensureSmart3DMounted race guard');
 		assert(scSrc77.includes('webglcontextlost'), 'smartcube-3d.js handles webglcontextlost for recovery');
+		assert(scSrc77.includes('forceContextLoss') && scSrc77.includes('WEBGL_lose_context'), 'CstppCube3DScene.dispose explicitly releases WebGL context slot');
 		assert(scSrc77.includes('isMainSmartContainer'), 'smartcube-3d.js prevents dialog twisty from hijacking activeSmartScene');
+		assert(reconSrc77.includes('cstppReconsDlgClose'), 'cubedb-recons.js cleans up WebGL scene on any dialog close');
 		assert(!reconSrc77.includes("algBox.addEventListener('dblclick'"), 'Double-click edit trigger removed from algBox');
 		assert(!reconSrc77.includes('lastTapLineIdx'), 'Mobile double-tap edit trigger removed from algBox');
 		assert(/\.cstpp-recons-inline-input\s*\{[^}]*text-align:\s*left\s*!important/.test(cssSrc77), 'Inline step input is explicitly left-aligned');
 		passed++;
-		console.log('  [PASS] SmartCube 3D mount guard, double-tap edit removed & left-aligned inline step editor');
+		console.log('  [PASS] SmartCube 3D mount guard, WebGL context release, double-tap edit removed & left-aligned inline step editor');
 	} catch (err) {
 		console.error('  [FAIL] v1.3.0 polish checks');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 78. v1.3.1: Smart Pre-Import Backup (preserves pre-import sessions & properties, skips empty, avoids recursion on restore) + background locale passthrough
+	try {
+		let fakeDb78 = {
+			session1: [
+				[[0, 7500], "R U R' U'", '', 1700000100],
+				[[0, 8200], "F R U' R'", '', 1700000200]
+			],
+			session2: [[[0, 12300], "L' U' L", '', 1700000300]]
+		};
+		const env78b = createCsTimerEnv('lang/en-us.js', {
+			preInit: (c, propsRef) => {
+				c.kernel.loadProp = () => {
+					const raw = c.localStorage['properties'];
+					if (raw && typeof raw === 'string') {
+						const p = JSON.parse(raw);
+						Object.keys(propsRef).forEach((k) => { delete propsRef[k]; });
+						Object.assign(propsRef, p);
+					}
+				};
+				c.storage = {
+					exportAll: () => Promise.resolve(JSON.parse(JSON.stringify(fakeDb78))),
+					importAll: (obj) => {
+						const next = {};
+						for (const k in obj) {
+							if (/^session\d+$/.test(k)) next[k] = obj[k];
+						}
+						fakeDb78 = next;
+						return Promise.resolve();
+					}
+				};
+			}
+		});
+		const c78 = env78b.ctx;
+		const p78 = c78.__CSTIMER_PP__;
+		const snaps78 = [];
+		c78.window.postMessage = (msg) => {
+			if (msg && msg.__cstppBridge && msg.type === 'save_backup_snapshot') {
+				snaps78.push(msg.data.snapshot);
+			}
+		};
+		c78.localStorage['properties'] = JSON.stringify({ sessionN: 2, 'col-back': '#112233', cstppAutoBackup: true });
+		if (c78.kernel.loadProp) c78.kernel.loadProp();
+
+		// Simulate csTimer export.js loadData(): 1) storage.exportAll(), 2) overwrite properties, 3) storage.importAll(badImport)
+		await c78.storage.exportAll();
+		c78.localStorage['properties'] = JSON.stringify({ sessionN: 1, 'col-back': '#ffffff', cstppAutoBackup: false });
+		if (c78.kernel.loadProp) c78.kernel.loadProp();
+		await c78.storage.importAll({ session1: [[[0, 99999], 'U', '', 1700000999]] });
+
+		assert.strictEqual(snaps78.length, 1, 'Smart Pre-Import Backup creates exactly 1 pre-import snapshot');
+		assert.strictEqual(snaps78[0].reason, 'pre-import', 'Snapshot reason is pre-import');
+		assert.strictEqual(snaps78[0].solves, 3, 'Snapshot captured all 3 pre-import solves across sessions');
+		const rawBundle78 = snaps78[0].compressed && c78.LZString && c78.LZString.decompressFromUTF16
+			? c78.LZString.decompressFromUTF16(snaps78[0].payload) : snaps78[0].payload;
+		const parsedBk78 = JSON.parse(rawBundle78);
+		assert.strictEqual(parsedBk78.properties['col-back'], '#112233', 'Snapshot preserved PRE-IMPORT properties (not overwritten ones)');
+		assert.strictEqual(parsedBk78.properties.sessionN, 2, 'Snapshot preserved PRE-IMPORT sessionN=2');
+
+		// Restore pre-import backup -> restores old solves + properties AND does NOT create a recursive pre-import backup!
+		const restOk78 = await p78.backups.restore(snaps78[0]);
+		assert.strictEqual(restOk78, true, 'Pre-import backup restores cleanly');
+		assert.strictEqual(snaps78.length, 1, 'Restoring a backup does NOT trigger a redundant pre-import backup');
+		assert.strictEqual(fakeDb78.session1.length, 2, 'Restored original 2 solves in session1');
+		assert.strictEqual(fakeDb78.session2.length, 1, 'Restored original 1 solve in session2');
+		assert.strictEqual(JSON.parse(c78.localStorage['properties'])['col-back'], '#112233', 'Restored original col-back property');
+
+		// Direct importAll without prior exportAll ALSO snapshots pre-import solves BEFORE wiping DB!
+		await c78.storage.importAll({ session1: [[[0, 5555], 'R', '', 1700001000]] });
+		assert.strictEqual(snaps78.length, 2, 'Direct storage.importAll creates pre-import backup before wiping IndexedDB');
+		assert.strictEqual(snaps78[1].solves, 3, 'Direct pre-import backup captured 3 solves before wipe');
+
+		// Empty 0-solve state skips pre-import backup so good backups are never evicted
+		fakeDb78 = { session1: [] };
+		await c78.storage.importAll({ session1: [[[0, 6666], 'F', '', 1700001001]] });
+		assert.strictEqual(snaps78.length, 2, 'Empty 0-solve state skips pre-import backup');
+
+		// Verify background.js preserves locale for ES/JA popup
+		const bgSrc78 = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+		assert(/locale:\s*state\.locale/.test(bgSrc78) && /locale:\s*\(st && st\.locale\)/.test(bgSrc78), 'background.js preserves locale in tab state & get_active_battery');
+
+		// Verify recon modal audit fixes (speedSlider arrows + Escape closes rot picker + methodSel resets edit indices)
+		const reconSrc78 = fs.readFileSync(path.join(EXT_DIR, 'content', 'cubedb-recons.js'), 'utf8');
+		assert(reconSrc78.includes('tgt === speedSlider') && reconSrc78.includes("e.code === 'Escape' && activeRotEditIdx >= 0"), 'cubedb-recons.js keyHandler handles speedSlider arrows & Escape on rot picker');
+
+		passed++;
+		console.log('  [PASS] v1.3.1: Smart Pre-Import Backup (exportAll/direct/restore/empty), background ES/JA locale & recon modal audit fixes');
+	} catch (err) {
+		console.error('  [FAIL] v1.3.1 smart pre-import backup & audit fixes test');
 		console.error(err);
 		process.exitCode = 1;
 	}

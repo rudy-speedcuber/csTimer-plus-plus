@@ -229,7 +229,8 @@
 				o[BACKUPS_KEY] = list;
 				try {
 					chrome.storage.local.set(o, function () {
-						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: true, count: list.length });
+						var ok = !(chrome.runtime && chrome.runtime.lastError);
+						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: ok, count: list.length });
 					});
 				} catch (e) {
 					if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false });

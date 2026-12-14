@@ -1684,32 +1684,22 @@
 		if (typeof storage === 'undefined' || !storage) return;
 		if (typeof storage.exportAll === 'function') {
 			var origExportAll = storage.exportAll;
+			origExportAllRef = origExportAll;
 			storage.exportAll = function () {
 				sanitizePropsForVanilla();
 				var self = this;
 				var args = arguments;
+				var propsSnapBefore = readLocalPropertiesObj();
 				return waitForBridgeHydration(1200).then(function () {
 					return origExportAll.apply(self, args);
 				}).then(function (exportObj) {
 					if (exportObj && typeof exportObj === 'object') {
-						// Always include full extension settings, recon edits & inspection times under session_* Arrays
-						// so File Export, Google Drive, csTimer Server/WCA sliced sync, AND vanilla csTimer (extension OFF)
-						// all remain 100% compatible!
-						exportObj['session_cstpp_state'] = exportExtensionStateEntry();
-						var inspEntries = exportAllInspEntries();
-						if (inspEntries.length > 0) {
-							exportObj['session_cstpp_insp'] = inspEntries;
-						}
-						var reconEntries = exportAllReconEdits();
-						if (reconEntries.length > 0) {
-							exportObj['session_cstpp_recon'] = reconEntries;
-						}
-						if (!kernel.getProp || kernel.getProp('cstppExpGyro', true)) {
-							var entries = exportAllGyroEntries();
-							if (entries.length > 0) {
-								exportObj['session_cstpp_gyro'] = entries;
-							}
-						}
+						attachExtensionExportFields(exportObj);
+						lastExportedPreImportSnap = {
+							ts: Date.now(),
+							sessions: exportObj,
+							properties: propsSnapBefore
+						};
 					}
 					return exportObj;
 				});
@@ -1718,28 +1708,65 @@
 		if (typeof storage.importAll === 'function') {
 			var origImportAll = storage.importAll;
 			storage.importAll = function (obj) {
-				var gyroEntries = normalizeEntryPairs(obj && (obj['session_cstpp_gyro'] || obj['session_cstpro_gyro']));
-				var inspEntries = normalizeEntryPairs(obj && (obj['session_cstpp_insp'] || obj['session_cstpro_insp']));
-				var reconEntries = normalizeEntryPairs(obj && obj['session_cstpp_recon']);
-				var cfgUpdated = applyImportedExtensionState(obj);
+				var self = this;
+				var args = arguments;
+				var freshCached = (lastExportedPreImportSnap && (Date.now() - lastExportedPreImportSnap.ts) < 300000)
+					? lastExportedPreImportSnap : null;
+				lastExportedPreImportSnap = null;
 
-				var tasks = [Promise.resolve(origImportAll.apply(this, arguments))];
-				if (cfgUpdated) {
-					tasks.push(saveConfigAsync(getConfigSnapshot()));
+				var autoBackupOn = (freshCached && freshCached.properties && freshCached.properties.cstppAutoBackup !== undefined)
+					? !!freshCached.properties.cstppAutoBackup
+					: (!kernel.getProp || kernel.getProp('cstppAutoBackup', true));
+				var shouldPreBackup = !restoringBackupInProgress && autoBackupOn;
+
+				function runActualImport(preBackupTask) {
+					var gyroEntries = normalizeEntryPairs(obj && (obj['session_cstpp_gyro'] || obj['session_cstpro_gyro']));
+					var inspEntries = normalizeEntryPairs(obj && (obj['session_cstpp_insp'] || obj['session_cstpro_insp']));
+					var reconEntries = normalizeEntryPairs(obj && obj['session_cstpp_recon']);
+					var cfgUpdated = applyImportedExtensionState(obj);
+
+					var tasks = [Promise.resolve(origImportAll.apply(self, args))];
+					if (preBackupTask) {
+						tasks.push(preBackupTask.catch(function () { return { ok: false }; }));
+					}
+					if (cfgUpdated) {
+						tasks.push(saveConfigAsync(getConfigSnapshot()));
+					}
+					if (inspEntries.length > 0) {
+						tasks.push(importInspEntries(inspEntries, true));
+					}
+					if (reconEntries.length > 0) {
+						tasks.push(importReconEdits(reconEntries));
+					}
+					if (gyroEntries.length > 0) {
+						tasks.push(importGyroEntries(gyroEntries));
+					}
+					if (tasks.length === 1) return tasks[0];
+					return Promise.all(tasks).then(function (res) {
+						return res[0];
+					});
 				}
-				if (inspEntries.length > 0) {
-					tasks.push(importInspEntries(inspEntries, true));
+
+				if (shouldPreBackup) {
+					if (freshCached && freshCached.sessions) {
+						var cachedPreTask = buildAndSaveBackupSnapshot(freshCached.sessions, freshCached.properties, 'pre-import', true);
+						return runActualImport(cachedPreTask);
+					}
+					if (origExportAllRef) {
+						var propsNow = readLocalPropertiesObj();
+						return Promise.resolve(origExportAllRef.call(self)).then(function (curData) {
+							var directPreTask = null;
+							if (curData && typeof curData === 'object') {
+								attachExtensionExportFields(curData);
+								directPreTask = buildAndSaveBackupSnapshot(curData, propsNow, 'pre-import', true);
+							}
+							return runActualImport(directPreTask);
+						}, function () {
+							return runActualImport(null);
+						});
+					}
 				}
-				if (reconEntries.length > 0) {
-					tasks.push(importReconEdits(reconEntries));
-				}
-				if (gyroEntries.length > 0) {
-					tasks.push(importGyroEntries(gyroEntries));
-				}
-				if (tasks.length === 1) return tasks[0];
-				return Promise.all(tasks).then(function (res) {
-					return res[0];
-				});
+				return runActualImport(null);
 			};
 		}
 	}
@@ -3070,62 +3097,100 @@
 
 	var autoBackupSolveCnt = 0;
 	var lastAutoBackupTs = 0;
+	var lastExportedPreImportSnap = null;
+	var restoringBackupInProgress = false;
+	var origExportAllRef = null;
+
+	function readLocalPropertiesObj() {
+		try {
+			var rawP = typeof localStorage !== 'undefined' && localStorage['properties'];
+			if (rawP && typeof rawP === 'string' && rawP.charCodeAt(0) === 123) {
+				return JSON.parse(rawP);
+			}
+		} catch (e) {}
+		return null;
+	}
+
+	function attachExtensionExportFields(exportObj) {
+		if (!exportObj || typeof exportObj !== 'object') return exportObj;
+		// Always include full extension settings, recon edits & inspection times under session_* Arrays
+		// so File Export, Google Drive, csTimer Server/WCA sliced sync, AND vanilla csTimer (extension OFF)
+		// all remain 100% compatible!
+		exportObj['session_cstpp_state'] = exportExtensionStateEntry();
+		var inspEntries = exportAllInspEntries();
+		if (inspEntries.length > 0) {
+			exportObj['session_cstpp_insp'] = inspEntries;
+		}
+		var reconEntries = exportAllReconEdits();
+		if (reconEntries.length > 0) {
+			exportObj['session_cstpp_recon'] = reconEntries;
+		}
+		if (typeof kernel === 'undefined' || !kernel.getProp || kernel.getProp('cstppExpGyro', true)) {
+			var entries = exportAllGyroEntries();
+			if (entries.length > 0) {
+				exportObj['session_cstpp_gyro'] = entries;
+			}
+		}
+		return exportObj;
+	}
+
+	function buildAndSaveBackupSnapshot(data, propsObj, reason, skipIfEmpty) {
+		if (!data || typeof data !== 'object') return Promise.resolve({ ok: false });
+		var solveCount = 0;
+		var sessionCount = 0;
+		for (var k in data) {
+			if (/^session\d+$/.test(k) && Array.isArray(data[k])) {
+				sessionCount++;
+				solveCount += data[k].length;
+			}
+		}
+		if (skipIfEmpty && solveCount === 0) {
+			return Promise.resolve({ ok: false, skipped: 'empty' });
+		}
+		var bundle = { v: 2, sessions: data, properties: propsObj || null };
+		var jsonStr = JSON.stringify(bundle);
+		var compressed = (typeof LZString !== 'undefined' && LZString.compressToUTF16)
+			? LZString.compressToUTF16(jsonStr) : jsonStr;
+		var snap = {
+			id: 'bk_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+			ts: Date.now(),
+			reason: reason || 'auto',
+			solves: solveCount,
+			sessions: sessionCount,
+			compressed: typeof LZString !== 'undefined' && !!LZString.compressToUTF16,
+			payload: compressed
+		};
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function (res) {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve(res || { ok: true, id: snap.id });
+			};
+			pendingBatchResolvers[reqId] = finish;
+			var timeoutMs = isBridgePresent() ? 4000 : 120;
+			setTimeout(function () { finish({ ok: true, id: snap.id }); }, timeoutMs);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'save_backup_snapshot',
+					data: { reqId: reqId, snapshot: snap }
+				}, '*');
+			} catch (e) {
+				finish({ ok: false });
+			}
+		});
+	}
 
 	function createBackupSnapshot(reason) {
 		if (typeof storage === 'undefined' || typeof storage.exportAll !== 'function') {
 			return Promise.resolve({ ok: false });
 		}
+		var propsObj = readLocalPropertiesObj();
 		return Promise.resolve(storage.exportAll()).then(function (data) {
-			if (!data || typeof data !== 'object') return { ok: false };
-			var solveCount = 0;
-			var sessionCount = 0;
-			for (var k in data) {
-				if (/^session\d+$/.test(k) && Array.isArray(data[k])) {
-					sessionCount++;
-					solveCount += data[k].length;
-				}
-			}
-			var propsObj = null;
-			try {
-				var rawP = typeof localStorage !== 'undefined' && localStorage['properties'];
-				if (rawP && typeof rawP === 'string' && rawP.charCodeAt(0) === 123) {
-					propsObj = JSON.parse(rawP);
-				}
-			} catch (e) {}
-			var bundle = { v: 2, sessions: data, properties: propsObj };
-			var jsonStr = JSON.stringify(bundle);
-			var compressed = (typeof LZString !== 'undefined' && LZString.compressToUTF16)
-				? LZString.compressToUTF16(jsonStr) : jsonStr;
-			var snap = {
-				id: 'bk_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
-				ts: Date.now(),
-				reason: reason || 'auto',
-				solves: solveCount,
-				sessions: sessionCount,
-				compressed: typeof LZString !== 'undefined' && !!LZString.compressToUTF16,
-				payload: compressed
-			};
-			return new Promise(function (resolve) {
-				var reqId = ++batchReqSeq;
-				var done = false;
-				var finish = function (res) {
-					if (done) return;
-					done = true;
-					delete pendingBatchResolvers[reqId];
-					resolve(res || { ok: true, id: snap.id });
-				};
-				pendingBatchResolvers[reqId] = finish;
-				setTimeout(function () { finish({ ok: true, id: snap.id }); }, 1500);
-				try {
-					window.postMessage({
-						__cstppBridge: true,
-						type: 'save_backup_snapshot',
-						data: { reqId: reqId, snapshot: snap }
-					}, '*');
-				} catch (e) {
-					finish({ ok: false });
-				}
-			});
+			return buildAndSaveBackupSnapshot(data, propsObj, reason || 'auto', false);
 		});
 	}
 
@@ -3193,16 +3258,23 @@
 					if (typeof localStorage !== 'undefined') {
 						localStorage['properties'] = JSON.stringify(propsObj);
 					}
-					if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+					if (typeof kernel !== 'undefined' && typeof kernel.loadProp === 'function') {
+						kernel.loadProp();
+					} else if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
 						if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
 						if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
 						if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
 					}
 				} catch (e) {}
 			}
+			restoringBackupInProgress = true;
 			return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
+				restoringBackupInProgress = false;
 				return true;
-			}, function () { return false; });
+			}, function () {
+				restoringBackupInProgress = false;
+				return false;
+			});
 		} catch (e) {
 			return Promise.resolve(false);
 		}
@@ -3244,7 +3316,11 @@
 					var dateStr = isNaN(dt.getTime()) ? '-' : dt.toLocaleString();
 					var meta = document.createElement('span');
 					meta.className = 'cstpp-backups-meta';
-					var reasonLbl = sn.reason === 'manual' ? L('manual', 'ручн.', 'manual', '手動') : L('auto', 'авто', 'auto', '自動');
+					var reasonLbl = sn.reason === 'manual'
+						? L('manual', 'ручн.', 'manual', '手動')
+						: (sn.reason === 'pre-import'
+							? L('before import', 'перед импортом', 'antes de importar', 'インポート前')
+							: L('auto', 'авто', 'auto', '自動'));
 					meta.textContent = dateStr + ' · ' + (sn.solves || 0) + L(' solves', ' сб.', ' resol.', ' ソルブ') + ' (' + reasonLbl + ')';
 					row.appendChild(meta);
 
@@ -3368,10 +3444,10 @@
 				'cstppAutoBackup',
 				L('Auto session backups', 'Авто-бэкапы сессий', 'Copias automáticas de sesión', 'セッション自動バックアップ'),
 				L(
-					'Periodically saves compressed local session snapshots (up to 5 latest) in extension storage to protect against accidental browser cache resets.',
-					'Периодически сохраняет сжатые локальные снапшоты ваших сессий (до 5 последних) в хранилище расширения для защиты от сброса кэша браузера.',
-					'Guarda periódicamente copias locales comprimidas de tus sesiones (hasta las 5 últimas) en el almacenamiento de la extensión para protegerlas contra borrados de caché.',
-					'ブラウザのキャッシュ消去に備え、圧縮されたローカルセッションのスナップショット（最大5件）を拡張機能ストレージに自動保存します。'
+					'Periodically saves compressed local session snapshots (up to 5 latest) in extension storage and automatically creates a safety backup right before every Import so you can undo bad imports in one click.',
+					'Периодически сохраняет сжатые локальные снапшоты ваших сессий (до 5 последних) в хранилище расширения и автоматически делает защитный бэкап прямо перед каждым Импортом, чтобы неудачный импорт можно было откатить в 1 клик.',
+					'Guarda periódicamente copias locales comprimidas de tus sesiones (hasta las 5 últimas) y crea automáticamente una copia de seguridad justo antes de cada Importación para deshacer importaciones fallidas con un clic.',
+					'圧縮されたローカルセッションのスナップショット（最大5件）を自動保存し、インポート直前にも安全バックアップを自動作成してワンクリックで元に戻せます。'
 				)
 			);
 			registerOptionHelp(
@@ -3405,6 +3481,7 @@
 				}
 			});
 			kernel.regListener('cstppAutoBkSolve', 'timestd', function () {
+				lastExportedPreImportSnap = null;
 				var on = !!(kernel.getProp && kernel.getProp('cstppAutoBackup', true));
 				if (!on) return;
 				autoBackupSolveCnt++;
@@ -3442,7 +3519,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.3.0',
+		version: '1.3.1',
 		metronome: {
 			start: startMetronome,
 			stop: stopMetronome,

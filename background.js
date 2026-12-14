@@ -72,6 +72,7 @@
 			level: connected ? state.level : null,
 			name: connected ? (state.name || '') : '',
 			isRu: !!state.isRu,
+			locale: state.locale || (memState[tabId] && memState[tabId].locale) || (state.isRu ? 'ru' : 'en'),
 			version: state.version || '',
 			theme: state.theme || (memState[tabId] && memState[tabId].theme) || null
 		} : null;
@@ -144,6 +145,7 @@
 						level: conn ? st.level : null,
 						name: conn ? (st.name || '') : '',
 						isRu: !!(st && st.isRu),
+						locale: (st && st.locale) || (st && st.isRu ? 'ru' : 'en'),
 						version: (st && st.version) || '',
 						theme: (st && st.theme) || null
 					};

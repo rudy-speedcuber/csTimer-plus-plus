@@ -1387,7 +1387,7 @@
 		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
-		'cstppMetronome', 'cstppMetronomeTps', 'cstppAutoBackup',
+		'cstppAutoBackup',
 		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs',
 		'giiScrSound', 'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
 	];
@@ -1433,7 +1433,7 @@
 						p.scrType = '333';
 						changed = true;
 					}
-				} else if (Object.prototype.hasOwnProperty.call(p, 'cstppScrType')) {
+				} else if (CSTPP._crossInstalled && Object.prototype.hasOwnProperty.call(p, 'cstppScrType')) {
 					delete p.cstppScrType;
 					changed = true;
 				}
@@ -1465,7 +1465,13 @@
 									sOpt.cstppScrType = String(sOpt.scrType);
 									sOpt.scrType = '333';
 									sdChanged = true;
-								} else if (sid === curSid && sOpt.cstppScrType && !CUSTOM_SCRTYPE_SET[liveScrType]) {
+								} else if (sid === curSid && CUSTOM_SCRTYPE_SET[liveScrType]) {
+									if (sOpt.cstppScrType !== liveScrType || sOpt.scrType !== '333') {
+										sOpt.cstppScrType = liveScrType;
+										sOpt.scrType = '333';
+										sdChanged = true;
+									}
+								} else if (CSTPP._crossInstalled && sid === curSid && sOpt.cstppScrType && !CUSTOM_SCRTYPE_SET[liveScrType]) {
 									delete sOpt.cstppScrType;
 									sdChanged = true;
 								}
@@ -1677,8 +1683,19 @@
 				if (val && val[0] === 'session' && bootComplete) {
 					restoreSessionMirroredProps(val[1]);
 				}
-				sanitizePropsForVanilla();
-			}, /^(?:vrcMP|scrType|statsrc|session|sessionData|cstpp)/);
+				var kName = val && val[0] ? String(val[0]) : '';
+				var isTrackedKey = /^(?:vrcMP|scrType|statsrc|session|sessionData|cstpp)/.test(kName);
+				var hasActiveCustom = false;
+				if (!isTrackedKey && bootComplete && kernel.getProp) {
+					var curScrT = String(kernel.getProp('scrType', '333') || '333');
+					var curMpT = String(kernel.getProp('vrcMP', 'n') || 'n');
+					var curStT = String(kernel.getProp('statsrc', 't') || 't');
+					hasActiveCustom = !!(CUSTOM_SCRTYPE_SET[curScrT] || CUSTOM_VRCMP_SET[curMpT] || curStT.indexOf('mcstpp_') === 0);
+				}
+				if (isTrackedKey || hasActiveCustom) {
+					sanitizePropsForVanilla();
+				}
+			});
 		}
 
 		if (typeof storage === 'undefined' || !storage) return;
@@ -3039,62 +3056,8 @@
 	}
 
 	// =========================================================================
-	// 4.2 TPS Metronome (Lookahead) & 4.1 Local Auto-Backups (chrome.storage.local)
+	// 4.1 Local Auto-Backups (chrome.storage.local)
 	// =========================================================================
-	var metroAudioCtx = null;
-	var metroTimerId = null;
-	var metroRunning = false;
-	var metroTicks = 0;
-
-	function playMetroClick() {
-		metroTicks++;
-		try {
-			var AC = window.AudioContext || window.webkitAudioContext;
-			if (!AC) return;
-			if (!metroAudioCtx) metroAudioCtx = new AC();
-			if (metroAudioCtx.state === 'suspended' && metroAudioCtx.resume) metroAudioCtx.resume();
-			var t0 = metroAudioCtx.currentTime;
-			var osc = metroAudioCtx.createOscillator();
-			var g = metroAudioCtx.createGain();
-			osc.type = 'triangle';
-			osc.frequency.setValueAtTime(1050, t0);
-			osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.025);
-			g.gain.setValueAtTime(0.09, t0);
-			g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.028);
-			osc.connect(g);
-			g.connect(metroAudioCtx.destination);
-			osc.start(t0);
-			osc.stop(t0 + 0.032);
-		} catch (e) {}
-	}
-
-	function getMetronomeTps() {
-		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('cstppMetronomeTps', 4) : 4;
-		var n = parseInt(raw, 10);
-		if (!isFinite(n) || n < 1) return 4;
-		if (n > 12) return 12;
-		return n;
-	}
-
-	function startMetronome() {
-		stopMetronome();
-		var enabled = !!(typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('cstppMetronome', false));
-		if (!enabled) return;
-		var tps = getMetronomeTps();
-		var intervalMs = Math.max(80, Math.round(1000 / tps));
-		metroRunning = true;
-		playMetroClick();
-		metroTimerId = setInterval(playMetroClick, intervalMs);
-	}
-
-	function stopMetronome() {
-		metroRunning = false;
-		if (metroTimerId) {
-			clearInterval(metroTimerId);
-			metroTimerId = null;
-		}
-	}
-
 	var autoBackupSolveCnt = 0;
 	var lastAutoBackupTs = 0;
 	var lastExportedPreImportSnap = null;
@@ -3275,6 +3238,125 @@
 		});
 	}
 
+	function parseSessionTimesArr(val) {
+		if (Array.isArray(val)) return val;
+		if (typeof val === 'string' && val.length > 0 && val.charCodeAt(0) === 91) {
+			try {
+				var parsed = JSON.parse(val);
+				if (Array.isArray(parsed)) return parsed;
+			} catch (e) {}
+		}
+		return [];
+	}
+
+	function parseBackupSnapshotPayload(snap, payloadStr) {
+		if (!snap || typeof payloadStr !== 'string' || !payloadStr) return null;
+		try {
+			var raw = snap.compressed && typeof LZString !== 'undefined' && LZString.decompressFromUTF16
+				? LZString.decompressFromUTF16(payloadStr) : payloadStr;
+			var obj = JSON.parse(raw);
+			if (!obj || typeof obj !== 'object') return null;
+			var sessionsObj = (obj.v === 2 && obj.sessions && typeof obj.sessions === 'object') ? obj.sessions : obj;
+			var propsObj = (obj.v === 2 && obj.properties && typeof obj.properties === 'object') ? obj.properties : null;
+			return { sessionsObj: sessionsObj, propsObj: propsObj };
+		} catch (e) {
+			return null;
+		}
+	}
+
+	function computeSessionDiff(curSessions, backupSessions) {
+		var cur = (curSessions && typeof curSessions === 'object') ? curSessions : {};
+		var bak = (backupSessions && typeof backupSessions === 'object') ? backupSessions : {};
+		var keysMap = {};
+		var k;
+		for (k in cur) {
+			if (/^session\d+$/.test(k)) keysMap[k] = 1;
+		}
+		for (k in bak) {
+			if (/^session\d+$/.test(k)) keysMap[k] = 1;
+		}
+		var sessionDelta = 0;
+		var solveAdd = 0;
+		var solveRm = 0;
+		var curSolves = 0;
+		var newSolves = 0;
+		for (k in keysMap) {
+			if (!Object.prototype.hasOwnProperty.call(keysMap, k)) continue;
+			var curArr = parseSessionTimesArr(cur[k]);
+			var newArr = parseSessionTimesArr(bak[k]);
+			curSolves += curArr.length;
+			newSolves += newArr.length;
+			if (curArr.length !== newArr.length) {
+				sessionDelta++;
+				solveAdd += Math.max(newArr.length - curArr.length, 0);
+				solveRm += Math.max(curArr.length - newArr.length, 0);
+			} else if (curArr.length > 0) {
+				try {
+					if (JSON.stringify(curArr) !== JSON.stringify(newArr)) {
+						sessionDelta++;
+					}
+				} catch (e) {}
+			}
+		}
+		return {
+			sessionDelta: sessionDelta,
+			solveAdd: solveAdd,
+			solveRm: solveRm,
+			curSolves: curSolves,
+			newSolves: newSolves
+		};
+	}
+
+	function formatBackupRestoreConfirmMsg(diff, dateStr, reasonLbl) {
+		var d = diff || { sessionDelta: 0, solveAdd: 0, solveRm: 0, curSolves: 0, newSolves: 0 };
+		var metaTxt = dateStr + ', ' + reasonLbl;
+		return L(
+			'Warning! Restoring this backup (' + metaTxt + ') will overwrite all local data!\n\nIt will modify ' + d.sessionDelta + ' session(s), add ' + d.solveAdd + ' and remove ' + d.solveRm + ' solve(s) at least (total solves: ' + d.curSolves + ' → ' + d.newSolves + ').\n\nConfirm to restore and reload the page?',
+			'Внимание! Восстановление этого бэкапа (' + metaTxt + ') перезапишет все локальные данные!\n\nБудет изменено сессий: ' + d.sessionDelta + ', добавлено как минимум ' + d.solveAdd + ' и удалено ' + d.solveRm + ' сборок (всего сборок: ' + d.curSolves + ' → ' + d.newSolves + ').\n\nПродолжить восстановление и перезагрузить страницу?',
+			'¡Atención! ¡Restaurar esta copia (' + metaTxt + ') sobrescribirá todos los datos locales!\n\nModificará ' + d.sessionDelta + ' sesión(es), añadirá ' + d.solveAdd + ' y eliminará ' + d.solveRm + ' resolución(es) al menos (resoluciones totales: ' + d.curSolves + ' → ' + d.newSolves + ').\n\n¿Confirmar restauración y recargar la página?',
+			'注意！このバックアップ（' + metaTxt + '）を復元するとローカルデータがすべて上書きされます！\n\n' + d.sessionDelta + ' 個のセッションが変更され、少なくとも ' + d.solveAdd + ' 個のソルブが追加、' + d.solveRm + ' 個のソルブが削除されます（合計ソルブ数: ' + d.curSolves + ' → ' + d.newSolves + '）。\n\n復元してページを再読み込みしますか？'
+		);
+	}
+
+	function formatBackupDeleteConfirmMsg(nSol, dateStr, reasonLbl) {
+		return L(
+			'Are you sure you want to delete this local backup (' + dateStr + ', ' + nSol + ' solves, ' + reasonLbl + ')?\n\nThis action cannot be undone.',
+			'Вы уверены, что хотите удалить этот локальный бэкап (' + dateStr + ', ' + nSol + ' сб., ' + reasonLbl + ')?\n\nЭто действие нельзя отменить.',
+			'¿Seguro que quieres eliminar esta copia local (' + dateStr + ', ' + nSol + ' resol., ' + reasonLbl + ')?\n\nEsta acción no se puede deshacer.',
+			'このローカルバックアップ（' + dateStr + '、' + nSol + ' ソルブ、' + reasonLbl + '）を削除してもよろしいですか？\n\nこの操作は元に戻せません。'
+		);
+	}
+
+	function applyParsedBackupSnapshot(parsed) {
+		if (!parsed || !parsed.sessionsObj || typeof storage === 'undefined' || typeof storage.importAll !== 'function') {
+			return Promise.resolve(false);
+		}
+		var sessionsObj = parsed.sessionsObj;
+		var propsObj = parsed.propsObj;
+		if (propsObj) {
+			try {
+				if (typeof localStorage !== 'undefined') {
+					localStorage['properties'] = JSON.stringify(propsObj);
+				}
+				if (typeof kernel !== 'undefined' && typeof kernel.loadProp === 'function') {
+					kernel.loadProp();
+				} else if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+					if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
+					if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
+					if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
+				}
+			} catch (e) {}
+		}
+		restoringBackupInProgress = true;
+		return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
+			restoringBackupInProgress = false;
+			return true;
+		}, function () {
+			restoringBackupInProgress = false;
+			return false;
+		});
+	}
+
 	function restoreBackupSnapshot(snap) {
 		if (!snap || typeof storage === 'undefined' || typeof storage.importAll !== 'function') {
 			return Promise.resolve(false);
@@ -3283,39 +3365,9 @@
 			? Promise.resolve(snap.payload)
 			: fetchBackupPayload(snap.id);
 		return payloadPromise.then(function (payloadStr) {
-			if (!payloadStr) return false;
-			try {
-				var raw = snap.compressed && typeof LZString !== 'undefined' && LZString.decompressFromUTF16
-					? LZString.decompressFromUTF16(payloadStr) : payloadStr;
-				var obj = JSON.parse(raw);
-				if (!obj || typeof obj !== 'object') return false;
-				var sessionsObj = (obj.v === 2 && obj.sessions && typeof obj.sessions === 'object') ? obj.sessions : obj;
-				var propsObj = (obj.v === 2 && obj.properties && typeof obj.properties === 'object') ? obj.properties : null;
-				if (propsObj) {
-					try {
-						if (typeof localStorage !== 'undefined') {
-							localStorage['properties'] = JSON.stringify(propsObj);
-						}
-						if (typeof kernel !== 'undefined' && typeof kernel.loadProp === 'function') {
-							kernel.loadProp();
-						} else if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
-							if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
-							if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
-							if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
-						}
-					} catch (e) {}
-				}
-				restoringBackupInProgress = true;
-				return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
-					restoringBackupInProgress = false;
-					return true;
-				}, function () {
-					restoringBackupInProgress = false;
-					return false;
-				});
-			} catch (e) {
-				return false;
-			}
+			var parsed = parseBackupSnapshotPayload(snap, payloadStr);
+			if (!parsed) return false;
+			return applyParsedBackupSnapshot(parsed);
 		});
 	}
 
@@ -3376,21 +3428,36 @@
 					bRest.type = 'button';
 					bRest.textContent = L('Restore', 'Восстановить', 'Restaurar', '復元');
 					bRest.addEventListener('click', function () {
-						var nSol = sn.solves || 0;
-						var msg = L(
-							'Restore this backup (' + nSol + ' solves) and reload the page?',
-							'Восстановить этот бэкап (' + nSol + ' сборок) и перезагрузить страницу?',
-							'¿Restaurar esta copia (' + nSol + ' resoluciones) y recargar la página?',
-							'このバックアップ（' + nSol + ' ソルブ）を復元してページを再読み込みしますか？'
-						);
-						if (typeof confirm === 'function' && !confirm(msg)) return;
 						bRest.disabled = true;
-						restoreBackupSnapshot(sn).then(function (ok) {
-							if (ok && typeof location !== 'undefined' && location.reload) location.reload();
-							else {
+						var payloadPromise = (typeof sn.payload === 'string' && sn.payload)
+							? Promise.resolve(sn.payload)
+							: fetchBackupPayload(sn.id);
+						var curExportPromise = (typeof storage !== 'undefined' && (origExportAllRef || typeof storage.exportAll === 'function'))
+							? Promise.resolve(origExportAllRef ? origExportAllRef.call(storage) : storage.exportAll()).catch(function () { return {}; })
+							: Promise.resolve({});
+						Promise.all([payloadPromise, curExportPromise]).then(function (pair) {
+							var parsed = parseBackupSnapshotPayload(sn, pair[0]);
+							if (!parsed) {
 								bRest.disabled = false;
 								statusSp.textContent = L('Restore failed', 'Ошибка восстановления', 'Error al restaurar', '復元に失敗しました');
+								return;
 							}
+							var diff = computeSessionDiff(pair[1], parsed.sessionsObj);
+							var msg = formatBackupRestoreConfirmMsg(diff, dateStr, reasonLbl);
+							if (typeof confirm === 'function' && !confirm(msg)) {
+								bRest.disabled = false;
+								return;
+							}
+							applyParsedBackupSnapshot(parsed).then(function (ok) {
+								if (ok && typeof location !== 'undefined' && location.reload) location.reload();
+								else {
+									bRest.disabled = false;
+									statusSp.textContent = L('Restore failed', 'Ошибка восстановления', 'Error al restaurar', '復元に失敗しました');
+								}
+							});
+						}, function () {
+							bRest.disabled = false;
+							statusSp.textContent = L('Restore failed', 'Ошибка восстановления', 'Error al restaurar', '復元に失敗しました');
 						});
 					});
 					var bDel = document.createElement('button');
@@ -3398,6 +3465,10 @@
 					bDel.textContent = '✕';
 					bDel.title = L('Delete', 'Удалить', 'Eliminar', '削除');
 					bDel.addEventListener('click', function () {
+						var nSol = sn.solves || 0;
+						var delMsg = formatBackupDeleteConfirmMsg(nSol, dateStr, reasonLbl);
+						if (typeof confirm === 'function' && !confirm(delMsg)) return;
+						bDel.disabled = true;
 						deleteBackupSnapshot(sn.id).then(renderList);
 					});
 					row.appendChild(bRest);
@@ -3473,31 +3544,11 @@
 		anchorRow.parentNode.insertBefore(tr, anchorRow.nextSibling);
 	}
 
-	function installMetronomeAndBackups() {
-		if (CSTPP._metroBackupInstalled) return;
-		CSTPP._metroBackupInstalled = true;
+	function installLocalBackups() {
+		if (CSTPP._backupsInstalled) return;
+		CSTPP._backupsInstalled = true;
 
 		if (typeof kernel !== 'undefined' && kernel.regProp) {
-			registerOptionHelp(
-				'cstppMetronome',
-				L('TPS metronome (Lookahead)', 'TPS-метроном (Lookahead)', 'Metrónomo TPS (Lookahead)', 'TPSメトロノーム（先読み練習）'),
-				L(
-					'Plays an offline WebAudio metronome during solves at your target TPS to train smooth lookahead and raise Fluency %.',
-					'Воспроизводит оффлайн-метроном во время сборки с заданной частотой ходов в секунду для тренировки плавного lookahead и повышения Fluency %.',
-					'Reproduce un metrónomo WebAudio sin conexión durante las resoluciones a tu TPS objetivo para entrenar el lookahead y aumentar tu Fluency %.',
-					'ソルブ中に指定TPSでオフラインWebAudioメトロノームを鳴らし、滑らかな先読み（ルックアヘッド）とFluency %向上をトレーニングします。'
-				)
-			);
-			registerOptionHelp(
-				'cstppMetronomeTps',
-				L('Metronome speed (TPS)', 'Скорость метронома (TPS)', 'Velocidad del metrónomo (TPS)', 'メトロノーム速度 (TPS)'),
-				L(
-					'Metronome beat rate in turns per second (1 to 12 TPS, default 4).',
-					'Частота ударов метронома в ходах в секунду (от 1 до 12 TPS, по умолчанию 4).',
-					'Ritmo del metrónomo en giros por segundo (de 1 a 12 TPS, por defecto 4).',
-					'1秒あたりのメトロノーム拍数（1〜12 TPS、初期値4）。'
-				)
-			);
 			registerOptionHelp(
 				'cstppAutoBackup',
 				L('Auto session backups', 'Авто-бэкапы сессий', 'Copias automáticas de sesión', 'セッション自動バックアップ'),
@@ -3519,19 +3570,10 @@
 				)
 			);
 
-			kernel.regProp('timer', 'cstppMetronome', 0, L('TPS metronome (Lookahead)', 'TPS-метроном (Lookahead)', 'Metrónomo TPS (Lookahead)', 'TPSメトロノーム（先読み練習）'), [false], 1);
-			kernel.regProp('timer', 'cstppMetronomeTps', 2, L('Metronome speed (TPS)', 'Скорость метронома (TPS)', 'Velocidad del metrónomo (TPS)', 'メトロノーム速度 (TPS)'), [4, 1, 12], 1);
 			kernel.regProp('kernel', 'cstppAutoBackup', 0, L('Auto session backups', 'Авто-бэкапы сессий', 'Copias automáticas de sesión', 'セッション自動バックアップ'), [true], 1);
 		}
 
 		if (typeof kernel !== 'undefined' && kernel.regListener) {
-			kernel.regListener('cstppMetroSt', 'timerStatus', function (sig, st) {
-				if (st >= 1) startMetronome();
-				else stopMetronome();
-			});
-			kernel.regListener('cstppMetroProp', 'property', function () {
-				if (metroRunning) startMetronome();
-			}, /^(?:cstppMetronome|cstppMetronomeTps)$/);
 			kernel.regListener('cstppBackupDlg', 'dialog', function (sig, val) {
 				if (val === 'option') {
 					injectBackupsOptionButton();
@@ -3564,7 +3606,7 @@
 		installSmartScrHinterFix();
 		installGyroExportImportHook();
 		installCubeBatteryTracker();
-		installMetronomeAndBackups();
+		installLocalBackups();
 		var q = readyQueue.slice();
 		readyQueue = [];
 		for (var i = 0; i < q.length; i++) {
@@ -3577,19 +3619,15 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.3.1',
-		metronome: {
-			start: startMetronome,
-			stop: stopMetronome,
-			isRunning: function () { return metroRunning; },
-			getTicks: function () { return metroTicks; },
-			getTps: getMetronomeTps
-		},
+		version: '1.4.0',
 		backups: {
 			create: createBackupSnapshot,
 			list: listBackupSnapshots,
 			remove: deleteBackupSnapshot,
 			restore: restoreBackupSnapshot,
+			computeDiff: computeSessionDiff,
+			formatRestoreConfirm: formatBackupRestoreConfirmMsg,
+			formatDeleteConfirm: formatBackupDeleteConfirmMsg,
 			openDialog: openBackupsDialog
 		},
 		DEFAULT_VCUBE_BINDINGS: DEFAULT_VCUBE_BINDINGS,

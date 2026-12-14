@@ -2797,7 +2797,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 			'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 			'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 			'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
-			'cstppMetronome', 'cstppMetronomeTps', 'cstppAutoBackup', 'cstppBackupsBtn', 'cstppToolsManage',
+			'cstppAutoBackup', 'cstppBackupsBtn', 'cstppToolsManage',
 			'giiGyroMode', 'giiGyroDriftComp', 'giiIncInsp', 'giiGyroReset', 'giiStateReset',
 			'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs', 'giiScrSound', 'cstppVcubeKeybinds'
 		];
@@ -3890,7 +3890,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.3.1', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.4.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3905,7 +3905,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.3.1', 'Popup displays version v1.3.1');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.4.0', 'Popup displays version v1.4.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4636,14 +4636,8 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		pp68.moyuQiyiDriver.gocube.parseData(new DataView(new Uint8Array(batBytes).buffer), 'GoCube_1234');
 		assert.strictEqual(pp68.getCubeBatteryState().level, 78, 'GoCube battery msgType 5 updates popup state');
 
-		// 4) TPS Metronome starts on timerStatus >= 1 and stops on timerStatus <= 0
-		ctx68.kernel.setProp('cstppMetronome', true);
-		ctx68.kernel.setProp('cstppMetronomeTps', 6);
-		ctx68.kernel.pushSignal('timerStatus', 1);
-		assert.strictEqual(pp68.metronome.isRunning(), true, 'Metronome starts on solve start');
-		assert(pp68.metronome.getTicks() >= 1, 'Metronome ticks immediately on start');
-		ctx68.kernel.pushSignal('timerStatus', 0);
-		assert.strictEqual(pp68.metronome.isRunning(), false, 'Metronome stops on solve end');
+		// 4) Extension TPS Metronome removed (native csTimer Metronome tool is used)
+		assert.strictEqual(pp68.metronome, undefined, 'Extension TPS metronome removed');
 
 		// 5) Auto-Backups create & restore round-trip
 		let importedObj = null;
@@ -4663,7 +4657,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert(importedObj && importedObj.session1 && importedObj.session1.length === 1, 'Restored exact session1 data');
 
 		passed++;
-		console.log('  [PASS] v1.2.0: csTimer++ scramble group, Weakest Alg, Alg Drill, Copy Text, GoCube/Giiker, Metronome & Backups');
+		console.log('  [PASS] v1.2.0: csTimer++ scramble group, Copy Text, GoCube/Giiker & Backups (TPS metronome removed)');
 	} catch (err) {
 		console.error('  [FAIL] v1.2.0 features test');
 		console.error(err);
@@ -4744,8 +4738,8 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 		assert.strictEqual(ppEs.getLocale(), 'es', 'es-es resolves to locale "es"');
 		assert.strictEqual(ppJa.getLocale(), 'ja', 'ja-jp resolves to locale "ja"');
-		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 28, 'All 28 option helps registered in ES');
-		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 28, 'All 28 option helps registered in JA');
+		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 26, 'All 26 option helps registered in ES');
+		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 26, 'All 26 option helps registered in JA');
 		assert(/Método|inspección|giroscopio/i.test(ppEs.getOptionHelpRegistry().cstppMethod.text), 'ES option help translated into Spanish');
 		assert(/解法|リコンストラクション/.test(ppJa.getOptionHelpRegistry().cstppMethod.text), 'JA option help translated into Japanese');
 
@@ -4791,7 +4785,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert(insJa[1].text.includes('判断時間が最長'), 'JA insight localized');
 
 		passed++;
-		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (28/28 options) verified');
+		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (26/26 options) verified');
 	} catch (err) {
 		console.error('  [FAIL] Ao1K / Insights / ES+JA localization test');
 		console.error(err);
@@ -5444,6 +5438,249 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] Backup bridge split metadata/payload storage (cstpp_bk_<id>), instant list, cleanup & context_invalidated guard');
 	} catch (err) {
 		console.error('  [FAIL] Backup bridge split storage & error handling test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 80. Backup Delete & Restore native browser confirm dialogs (diff summary: modified sessions, added/removed solves, cancel/confirm guards)
+	try {
+		const importedObjs80 = [];
+		const env80 = createCsTimerEnv('lang/en-us.js', {
+			preInit: (c) => {
+				c.storage = {
+					exportAll: () => Promise.resolve({ session1: [[[0, 9000], 'R', '', 9]] }),
+					importAll: (o) => { importedObjs80.push(o); return Promise.resolve(); }
+				};
+			}
+		});
+		const c80 = env80.ctx;
+		const p80 = c80.__CSTIMER_PP__;
+
+		const diff80 = p80.backups.computeDiff(
+			{
+				session1: [[[0, 9100], "R U R'", '', 101], [[0, 8900], "U R U'", '', 102]],
+				session2: [[[0, 12000], "F R", '', 201], [[0, 11500], "L D", '', 202], [[0, 11000], "B U", '', 203]],
+				session3: [[[0, 7500], "R2 U2", '', 301]],
+				session4: [[[0, 6200], "U2", '', 401]]
+			},
+			{
+				session1: [[[0, 9100], "R U R'", '', 101], [[0, 8900], "U R U'", '', 102], [[0, 8100], "R' F", '', 103], [[0, 7900], "L U", '', 104]],
+				session2: [[[0, 12000], "F R", '', 201]],
+				session3: [[[0, 7500], "R2 U2", '', 301]],
+				session4: [[[0, 6400], "D2", '', 402]],
+				session5: [[[0, 5100], "R U", '', 501], [[0, 5200], "F' U'", '', 502], [[0, 5300], "L2", '', 503]]
+			}
+		);
+		assert.strictEqual(diff80.sessionDelta, 4, 'computeDiff counts 4 modified sessions (incl. new session & equal-length content diff)');
+		assert.strictEqual(diff80.solveAdd, 5, 'computeDiff counts 5 added solves (2 in s1 + 3 in s5)');
+		assert.strictEqual(diff80.solveRm, 2, 'computeDiff counts 2 removed solves (2 in s2)');
+		assert.strictEqual(diff80.curSolves, 7, 'computeDiff curSolves=7');
+		assert.strictEqual(diff80.newSolves, 10, 'computeDiff newSolves=10');
+
+		// Localized confirm strings in EN & RU
+		c80.kernel.setProp('lang', 'ru-ru');
+		const ruRestMsg = p80.backups.formatRestoreConfirm(diff80, '14.12.2026', 'перед импортом');
+		const ruDelMsg = p80.backups.formatDeleteConfirm(10, '14.12.2026', 'ручн.');
+		assert(ruRestMsg.includes('Внимание') && ruRestMsg.includes('4') && ruRestMsg.includes('5') && ruRestMsg.includes('2') && ruRestMsg.includes('7 → 10'), 'RU restore confirm includes session/add/rm/total diff: ' + ruRestMsg);
+		assert(ruDelMsg.includes('Вы уверены') && ruDelMsg.includes('10'), 'RU delete confirm asks confirmation: ' + ruDelMsg);
+		c80.kernel.setProp('lang', 'en-us');
+		const enRestMsg = p80.backups.formatRestoreConfirm(diff80, '12/14/2026', 'before import');
+		const enDelMsg = p80.backups.formatDeleteConfirm(10, '12/14/2026', 'manual');
+		assert(enRestMsg.includes('Warning') && enRestMsg.includes('4 session') && enRestMsg.includes('add 5') && enRestMsg.includes('remove 2'), 'EN restore confirm includes session/add/rm diff: ' + enRestMsg);
+		assert(enDelMsg.includes('Are you sure') && enDelMsg.includes('10 solves'), 'EN delete confirm asks confirmation: ' + enDelMsg);
+
+		// End-to-end dialog interaction test: Delete & Restore buttons gate on confirm()
+		const confirmCalls80 = [];
+		let confirmNext80 = false;
+		const deletedIds80 = [];
+		let shownDlgEl80 = null;
+		const snapPayload80 = JSON.stringify({
+			v: 2,
+			sessions: {
+				session1: [[[0, 8000], 'R U', '', 1], [[0, 7900], 'L D', '', 2], [[0, 7800], 'F B', '', 3]],
+				session2: [[[0, 15000], 'U2', '', 4]]
+			},
+			properties: { sessionN: 2 }
+		});
+		const snapList80 = [{ id: 'bk_dlg_80', ts: 1700000080000, reason: 'pre-import', solves: 4, sessions: 2, compressed: false }];
+		c80.setTimeout = setTimeout;
+		c80.clearTimeout = clearTimeout;
+		c80.confirm = (m) => { confirmCalls80.push(String(m)); return confirmNext80; };
+		c80.kernel.showDialog = (arr) => { shownDlgEl80 = (arr && arr[0] && arr[0][0]) ? arr[0][0] : (arr && arr[0]); };
+		c80.window.postMessage = (msg) => {
+			if (msg && msg.__cstppBridge) {
+				if (msg.type === 'request_backups') {
+					c80.dispatchMessage({ __cstppBridge: true, type: 'backups_loaded', data: { reqId: msg.data.reqId, list: snapList80.slice() } });
+					return;
+				}
+				if (msg.type === 'request_backup_payload') {
+					c80.dispatchMessage({ __cstppBridge: true, type: 'backup_payload_loaded', data: { reqId: msg.data.reqId, ok: true, payload: snapPayload80 } });
+					return;
+				}
+				if (msg.type === 'delete_backup_snapshot') {
+					deletedIds80.push(msg.data.id);
+					c80.dispatchMessage({ __cstppBridge: true, type: 'backups_loaded', data: { reqId: msg.data.reqId, list: [] } });
+					return;
+				}
+			}
+		};
+		const clickBtn80 = (b) => { (b.listeners && b.listeners.click || []).forEach(fn => fn()); };
+		p80.backups.openDialog();
+		await new Promise(r => setTimeout(r, 40));
+		assert(shownDlgEl80, 'openBackupsDialog opened dialog element');
+		const buttons80 = [];
+		(function walkBtns(n) {
+			if (!n) return;
+			if (n.tagName === 'BUTTON') buttons80.push(n);
+			if (n.children) for (const c of n.children) walkBtns(c);
+		})(shownDlgEl80);
+		const btnRest80 = buttons80.find(b => b.textContent === 'Restore' || b.textContent === 'Восстановить');
+		const btnDel80 = buttons80.find(b => b.textContent === '✕');
+		assert(btnRest80 && btnDel80, 'Backup row renders Restore and Delete buttons');
+
+		// 1) Click Delete -> cancel -> NOT deleted
+		confirmNext80 = false;
+		clickBtn80(btnDel80);
+		await new Promise(r => setTimeout(r, 20));
+		assert.strictEqual(confirmCalls80.length, 1, 'Delete triggered confirm()');
+		assert.strictEqual(deletedIds80.length, 0, 'Canceling delete confirm keeps backup');
+
+		// 2) Click Restore -> cancel -> confirm includes exact diff (2 sessions, add 3, remove 0, 1 -> 4), NOT restored
+		confirmNext80 = false;
+		clickBtn80(btnRest80);
+		await new Promise(r => setTimeout(r, 40));
+		assert.strictEqual(confirmCalls80.length, 2, 'Restore triggered confirm()');
+		assert(confirmCalls80[1].includes('2') && confirmCalls80[1].includes('3') && confirmCalls80[1].includes('1 → 4'), 'Restore confirm displays computed diff: ' + confirmCalls80[1]);
+		assert.strictEqual(importedObjs80.length, 0, 'Canceling restore confirm does not import');
+		assert.strictEqual(btnRest80.disabled, false, 'Restore button re-enabled after cancel');
+
+		// 3) Click Restore -> confirm -> restored
+		confirmNext80 = true;
+		clickBtn80(btnRest80);
+		await new Promise(r => setTimeout(r, 40));
+		assert.strictEqual(importedObjs80.length, 1, 'Confirming restore executes storage.importAll');
+
+		// 4) Click Delete -> confirm -> deleted
+		confirmNext80 = true;
+		clickBtn80(btnDel80);
+		await new Promise(r => setTimeout(r, 20));
+		assert.deepStrictEqual(deletedIds80, ['bk_dlg_80'], 'Confirming delete deletes snapshot');
+
+		passed++;
+		console.log('  [PASS] Backup Delete & Restore native confirm dialogs (session/solve diff + cancel/confirm guards)');
+	} catch (err) {
+		console.error('  [FAIL] Backup Delete & Restore confirm dialogs test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 81. v1.4.0: Timeline W/Y/R/B/O/G Cross + all-stages visible, Recon Edit Smart Auto-Fix & cstpp scrType reload persistence
+	try {
+		const env81 = createCsTimerEnv('lang/en-us.js');
+		const c81 = env81.ctx;
+		const p81 = c81.__CSTIMER_PP__;
+
+		// A) Timeline draws W/Y Cross (never 'Cr') AND draws ALL stages without dropping half on narrow 230px GIF width!
+		const drawnTexts81 = [];
+		const mockCtx81 = {
+			clearRect() {}, fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+			quadraticCurveTo() {}, closePath() {}, fill() {}, stroke() {}, save() {}, restore() {},
+			createLinearGradient() { return { addColorStop() {} }; },
+			measureText(t) { return { width: String(t).length * 5.2 }; },
+			fillText(t, x, y) { drawnTexts81.push({ t: String(t), x, y }); }
+		};
+		const mockRec81 = {
+			crossFace: 0, // White (U)
+			totalMs: 8870,
+			gyroInspMs: 600,
+			moves: [],
+			steps: [
+				{ id: 'inspection', label: 'inspection', isInspection: true, startMs: 0, endMs: 0, moves: [] },
+				{ id: 'cross', label: 'cross', startMs: 0, firstMoveMs: 120, endMs: 850, moves: [] },
+				{ id: 'f2l1', label: '1st pair', startMs: 850, firstMoveMs: 1100, endMs: 2100, moves: [] },
+				{ id: 'f2l2', label: '2nd pair', startMs: 2100, firstMoveMs: 2350, endMs: 3100, moves: [] },
+				{ id: 'f2l3', label: '3rd pair', startMs: 3100, firstMoveMs: 3400, endMs: 4400, moves: [] },
+				{ id: 'f2l4', label: '4th pair', startMs: 4400, firstMoveMs: 4700, endMs: 5600, moves: [] },
+				{ id: 'oll', label: 'OLL 30', startMs: 5600, firstMoveMs: 6000, endMs: 7000, moves: [] },
+				{ id: 'pll', label: 'PLL (Gc)', startMs: 7000, firstMoveMs: 7400, endMs: 8870, moves: [] }
+			]
+		};
+		p81.recons.drawTimelineToCtx(mockCtx81, 230, 48, mockRec81, 3000, true);
+		const labels81 = drawnTexts81.map(d => d.t);
+		assert(!labels81.includes('Cr'), 'Timeline never renders "Cr": ' + JSON.stringify(labels81));
+		assert(labels81.includes('W Cross'), 'Timeline renders "W Cross" for White cross: ' + JSON.stringify(labels81));
+		assert(labels81.length === 8, 'Timeline renders ALL 8 stages even on 230px width, got: ' + JSON.stringify(labels81));
+
+		drawnTexts81.length = 0;
+		mockRec81.crossFace = 3; // Yellow (D)
+		mockRec81.gyroInspMs = 0;
+		p81.recons.drawTimelineToCtx(mockCtx81, 310, 48, mockRec81, 1000, true);
+		assert(drawnTexts81.some(d => d.t === 'Y Cross'), 'Yellow cross renders "Y Cross"');
+
+		// B) Recon Edit Smart Auto-Fix (Step & Full Text)
+		const scr81 = "R U R' U' F' U F";
+		const rawSol81 = "F'@100 U'@220 F@340 U@460 R@580 U'@700 R'@820";
+		const rec81 = p81.recons.reconstructSolve(scr81, rawSol81, 820, null, 'cfop');
+		const stepRec81 = Object.assign({}, rec81, {
+			moves: [
+				{ str: "F'", isRot: false, ts: 100, isInspection: false },
+				{ str: "U'", isRot: false, ts: 220, isInspection: false },
+				{ str: "F", isRot: false, ts: 340, isInspection: false },
+				{ str: "U", isRot: false, ts: 460, isInspection: false },
+				{ str: "R", isRot: false, ts: 580, isInspection: false },
+				{ str: "U'", isRot: false, ts: 700, isInspection: false },
+				{ str: "R'", isRot: false, ts: 820, isInspection: false }
+			]
+		});
+		stepRec81.steps = [
+			{
+				id: 'f2l1', label: '1st pair', isInspection: false, startMs: 100, endMs: 340,
+				moves: [0, 1, 2].map(i => ({ move: stepRec81.moves[i], globalIdx: i }))
+			},
+			{
+				id: 'f2l2', label: '2nd pair', isInspection: false, startMs: 460, endMs: 820,
+				moves: [3, 4, 5, 6].map(i => ({ move: stepRec81.moves[i], globalIdx: i }))
+			}
+		];
+
+		const sugFmt = p81.recons.suggestReconEditFixForStep(stepRec81, 0, "F'U'F");
+		assert(sugFmt && sugFmt.suggestedText === "F' U' F" && sugFmt.reasonKey === 'format', 'Smart fix splits glued spacing: ' + JSON.stringify(sugFmt));
+
+		const sugMod = p81.recons.suggestReconEditFixForStep(stepRec81, 1, "U R U' R");
+		assert(sugMod && sugMod.suggestedText === "U R U' R'" && sugMod.reasonKey === 'modifier', 'Smart fix repairs wrong prime: ' + JSON.stringify(sugMod));
+
+		const sugIns = p81.recons.suggestReconEditFixForStep(stepRec81, 1, "U R U'");
+		assert(sugIns && sugIns.suggestedText === "U R U' R'" && sugIns.reasonKey === 'insert', 'Smart fix inserts missing move: ' + JSON.stringify(sugIns));
+
+		const sugDel = p81.recons.suggestReconEditFixForStep(stepRec81, 1, "U R U' R' U");
+		assert(sugDel && sugDel.suggestedText === "U R U' R'" && sugDel.reasonKey === 'delete', 'Smart fix deletes extra move: ' + JSON.stringify(sugDel));
+
+		const sugRot = p81.recons.suggestReconEditFixForStep(stepRec81, 0, "L' U' L");
+		assert(sugRot && sugRot.suggestedText === "y L' U' L" && sugRot.reasonKey === 'leading_rot', 'Smart fix infers missing leading y rotation + conjugates tail: ' + JSON.stringify(sugRot));
+
+		const sugFullConj = p81.recons.suggestReconEditFixForFullText(stepRec81, "y L' U' L // 1st pair\nU R U' R' // 2nd pair");
+		assert(sugFullConj && sugFullConj.reasonKey === 'conjugate_tail' && sugFullConj.suggestedText.includes("F U' F'"), 'Full-text smart fix auto-conjugates tail after orientation change: ' + JSON.stringify(sugFullConj));
+
+		// C) csTimer++ scramble (scrType) reload persistence across unrelated property changes!
+		c81.kernel.setProp('scrType', 'crossprac');
+		c81.localStorage['properties'] = JSON.stringify({ scrType: 'crossprac', useMilli: true });
+		c81.kernel.setProp('useMilli', true);
+		c81.kernel.pushSignal('property', ['useMilli', true, 'modify']);
+		const savedLs81 = JSON.parse(c81.localStorage['properties']);
+		assert.strictEqual(savedLs81.scrType, '333', 'localStorage properties.scrType stays vanilla-safe "333" after unrelated property change');
+		assert.strictEqual(savedLs81.cstppScrType, 'crossprac', 'localStorage properties.cstppScrType preserved across unrelated property change');
+
+		const env81Reload = createCsTimerEnv('lang/en-us.js', {
+			preInit: (c) => {
+				c.localStorage['properties'] = JSON.stringify({ scrType: '333', cstppScrType: 'fbprac', session: 1 });
+			}
+		});
+		assert.strictEqual(env81Reload.ctx.kernel.getProp('scrType'), 'fbprac', 'Fresh reload restores csTimer++ scramble (fbprac) from localStorage properties');
+
+		passed++;
+		console.log('  [PASS] v1.4.0: Timeline W/Y Cross + all stages, Recon Edit Smart Auto-Fix (step & full-text) & cstpp scrType reload persistence');
+	} catch (err) {
+		console.error('  [FAIL] v1.4.0 features test');
 		console.error(err);
 		process.exitCode = 1;
 	}

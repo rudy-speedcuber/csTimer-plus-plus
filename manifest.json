@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "csTimer++",
   "short_name": "csTimer++",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "adds some stuff",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9M6K3HdUQePG2bWh4M8KToMi5BBb6u5cuKLoTEq0rbZa2asUlmHvu3wi5W54oKnN47Hn3hN9+s/5cYiFh76c9v6IohL03dWTjZDUZ4uCblrUUZtw6jFk0y+Bj3i0DdWJJAgaaAQhKnt0Laq+VM2g+sbIBJCkGNRLK9kY9xfJ30F1b+P4BqIqMHLMzayfnEKV2Q9nAspcxZeSOe69twa1YW8iDsahFNi9MByAJIArOgsqvK8T+DE9MTzY72RDgwZUNFN8QxO/jc3d1Cmi6rm7WwFTMqZ8A6C2I9rpFZH4dVW2Eb8tEA8RsRLa32WSY8kcnxtj4sCxCVWE1EggOlEyHQIDAQAB",
   "icons": {

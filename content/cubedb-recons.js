@@ -3072,6 +3072,388 @@
 		return { ok: true, error: null, moves: candidate };
 	}
 
+	// =========================================================================
+	// Smart Auto-Fix / "Did you mean...?" Engine for Recon Edit Mode
+	// =========================================================================
+	var SMART_CANDIDATE_MOVES = [
+		'U', "U'", 'U2', 'R', "R'", 'R2', 'F', "F'", 'F2',
+		'D', "D'", 'D2', 'L', "L'", 'L2', 'B', "B'", 'B2',
+		'Rw', "Rw'", 'Rw2', 'Lw', "Lw'", 'Lw2', 'Uw', "Uw'", 'Uw2',
+		'Dw', "Dw'", 'Fw', "Fw'", 'Bw', "Bw'",
+		'M', "M'", 'M2', 'S', "S'", 'E', "E'",
+		'y', "y'", 'y2', 'x', "x'", 'x2', 'z', "z'", 'z2'
+	];
+	var SMART_ROTS = ['y', "y'", 'y2', 'x', "x'", 'x2', 'z', "z'", 'z2'];
+
+	function autoCleanReconLine(line) {
+		var cIdx = line.indexOf('//');
+		var code = cIdx >= 0 ? line.slice(0, cIdx) : line;
+		var cmt = cIdx >= 0 ? line.slice(cIdx) : '';
+		code = code.replace(/[’‘′`´]/g, "'").replace(/''/g, '2');
+		var parts = code.trim().split(/\s+/).filter(Boolean);
+		var out = [];
+		for (var i = 0; i < parts.length; i++) {
+			var norm = normalizeEditedMoveToken(parts[i]);
+			if (norm) {
+				out.push(norm.str);
+			} else {
+				// Try splitting glued tokens like RUR'U' or rUR'U'r' or y2RU'R'
+				var matches = parts[i].match(/[RLUDFBrludfb][wW]?[2']?|[MESmes][2']?|[xyzXYZ][2']?/g);
+				if (matches && matches.join('') === parts[i]) {
+					for (var m = 0; m < matches.length; m++) {
+						var nm = normalizeEditedMoveToken(matches[m]);
+						if (nm) out.push(nm.str);
+					}
+				} else {
+					return null;
+				}
+			}
+		}
+		var cleanedCode = out.join(' ');
+		return cmt ? (cleanedCode ? (cleanedCode + ' ' + cmt) : cmt) : cleanedCode;
+	}
+
+	function autoCleanReconText(rawText) {
+		var lines = String(rawText || '').split(/\r?\n/);
+		var outLines = [];
+		for (var i = 0; i < lines.length; i++) {
+			var cl = autoCleanReconLine(lines[i]);
+			if (cl === null) return null;
+			outLines.push(cl);
+		}
+		return outLines.join('\n');
+	}
+
+	function getSameFaceVariants(mvStr) {
+		var m = /^([RLUDFB])(w)?([2']?)$/.exec(mvStr);
+		if (m) {
+			var f = m[1];
+			var sufs = ['', "'", '2'];
+			var out = [];
+			for (var i = 0; i < sufs.length; i++) {
+				var a = f + sufs[i];
+				var b = f + 'w' + sufs[i];
+				if (a !== mvStr) out.push(a);
+				if (b !== mvStr) out.push(b);
+			}
+			return out;
+		}
+		var ms = /^([MESxyz])([2']?)$/.exec(mvStr);
+		if (ms) {
+			var base = ms[1];
+			var sufs2 = ['', "'", '2'];
+			var out2 = [];
+			for (var j = 0; j < sufs2.length; j++) {
+				var v = base + sufs2[j];
+				if (v !== mvStr) out2.push(v);
+			}
+			return out2;
+		}
+		return [];
+	}
+
+	function evalFromCubieState(startC, startOri, moveStrs) {
+		var CC = mathlib.CubieCube;
+		var c = new CC();
+		c.init(startC.ca, startC.ea);
+		c.ori = startOri;
+		for (var i = 0; i < moveStrs.length; i++) {
+			if (moveStrs[i]) c.selfMoveStr(toCubieMoveStr(moveStrs[i]), false);
+		}
+		return c;
+	}
+
+	function suggestReconEditFixForStep(rec, stepIndex, rawText) {
+		if (!rec || !rec.steps || stepIndex < 0 || stepIndex >= rec.steps.length) return null;
+		var step = rec.steps[stepIndex];
+		var isInspStep = !!step.isInspection;
+
+		// 1) Try cleaning glued spacing / apostrophes / notation first
+		var cleaned = autoCleanReconLine(String(rawText || ''));
+		if (cleaned !== null && cleaned.trim() !== String(rawText || '').trim()) {
+			var resClean = buildEditedMovesForStepReplace(rec, stepIndex, cleaned);
+			if (resClean.ok) {
+				return { suggestedText: cleaned, moves: resClean.moves, reasonKey: 'format', detail: '' };
+			}
+		}
+		var workingText = cleaned !== null ? cleaned : String(rawText || '');
+		var parsed = parseEditedMovesText(workingText);
+		if (!parsed.ok) return null;
+		var toks = parsed.tokens.map(function (t) { return t.str; });
+		if (isInspStep) return null;
+
+		var origMoves = rec.moves || [];
+		var startIdx = origMoves.length;
+		var endIdx = -1;
+		if (step.moves && step.moves.length > 0) {
+			startIdx = step.moves[0].globalIdx;
+			endIdx = step.moves[step.moves.length - 1].globalIdx;
+		} else {
+			var insertAt = 0;
+			for (var s = 0; s < stepIndex; s++) {
+				var prevSt = rec.steps[s];
+				if (prevSt && prevSt.moves && prevSt.moves.length > 0) {
+					insertAt = prevSt.moves[prevSt.moves.length - 1].globalIdx + 1;
+				}
+			}
+			startIdx = insertAt;
+			endIdx = insertAt - 1;
+		}
+		var prefix = origMoves.slice(0, startIdx);
+		var origSlice = endIdx >= startIdx ? origMoves.slice(startIdx, endIdx + 1) : [];
+		var stStart = evalMovesCubieAndOri(rec.scramble, prefix);
+		var stTarget = evalMovesCubieAndOri(rec.scramble, prefix.concat(origSlice));
+
+		function checkCand(candToks, reasonKey, detail) {
+			var c = evalFromCubieState(stStart.c, stStart.ori, candToks);
+			if (!c.isEqual(stTarget.c)) return null;
+			var candText = candToks.join(' ');
+			var res = buildEditedMovesForStepReplace(rec, stepIndex, candText);
+			if (!res.ok) return null;
+			return {
+				suggestedText: candText,
+				moves: res.moves,
+				reasonKey: reasonKey,
+				detail: detail || '',
+				autoConjugated: !!res.autoConjugated
+			};
+		}
+
+		var hit = null;
+		// 2) Missing leading rotation (e.g. user wrote R U R' instead of y' R U R' / F U F')
+		if (toks.length > 0) {
+			for (var ri = 0; ri < SMART_ROTS.length; ri++) {
+				hit = checkCand([SMART_ROTS[ri]].concat(toks), 'leading_rot', SMART_ROTS[ri]);
+				if (hit) return hit;
+			}
+		}
+		// 3) Single same-face modifier / wide typo (e.g. R -> R', U -> U2, R -> Rw)
+		for (var i = 0; i < toks.length; i++) {
+			var vars = getSameFaceVariants(toks[i]);
+			for (var vi = 0; vi < vars.length; vi++) {
+				var c1 = toks.slice();
+				c1[i] = vars[vi];
+				hit = checkCand(c1, 'modifier', toks[i] + ' → ' + vars[vi]);
+				if (hit) return hit;
+			}
+		}
+		// 4) Adjacent transposition (swapped two neighboring moves)
+		for (var ti = 0; ti + 1 < toks.length; ti++) {
+			if (toks[ti] === toks[ti + 1]) continue;
+			var c2 = toks.slice();
+			c2[ti] = toks[ti + 1];
+			c2[ti + 1] = toks[ti];
+			hit = checkCand(c2, 'swap', toks[ti] + ' ' + toks[ti + 1] + ' → ' + toks[ti + 1] + ' ' + toks[ti]);
+			if (hit) return hit;
+		}
+		// 5) Delete 1 extra move (from end first)
+		if (toks.length > 1) {
+			for (var di = toks.length - 1; di >= 0; di--) {
+				var c3 = toks.slice(0, di).concat(toks.slice(di + 1));
+				hit = checkCand(c3, 'delete', toks[di]);
+				if (hit) return hit;
+			}
+		}
+		// 6) Insert 1 missing move (check end first, then backwards; cap for long lines to keep <5ms)
+		if (toks.length <= 22) {
+			for (var pos = toks.length; pos >= 0; pos--) {
+				for (var ci = 0; ci < SMART_CANDIDATE_MOVES.length; ci++) {
+					var ins = SMART_CANDIDATE_MOVES[ci];
+					var c4 = toks.slice(0, pos).concat([ins], toks.slice(pos));
+					hit = checkCand(c4, 'insert', ins);
+					if (hit) return hit;
+				}
+			}
+		}
+		// 7) Substitute any 1 wrong move with another move
+		if (toks.length <= 22) {
+			for (var si = 0; si < toks.length; si++) {
+				for (var sci = 0; sci < SMART_CANDIDATE_MOVES.length; sci++) {
+					var rep = SMART_CANDIDATE_MOVES[sci];
+					if (rep === toks[si]) continue;
+					var c5 = toks.slice();
+					c5[si] = rep;
+					hit = checkCand(c5, 'replace', toks[si] + ' → ' + rep);
+					if (hit) return hit;
+				}
+			}
+		}
+		// 8) Leading rotation + 1 trailing AUF
+		if (toks.length > 0 && toks.length <= 16) {
+			var aufList = ['U', "U'", 'U2'];
+			for (var r2 = 0; r2 < SMART_ROTS.length; r2++) {
+				for (var a2 = 0; a2 < aufList.length; a2++) {
+					hit = checkCand([SMART_ROTS[r2]].concat(toks, [aufList[a2]]), 'leading_rot', SMART_ROTS[r2] + ' … ' + aufList[a2]);
+					if (hit) return hit;
+				}
+			}
+		}
+		return null;
+	}
+
+	function rebuildFullTextWithTokens(origFullText, newTokenStrs) {
+		var lines = String(origFullText || '').split(/\r?\n/);
+		var lineMeta = [];
+		var totalOrig = 0;
+		for (var i = 0; i < lines.length; i++) {
+			var ln = lines[i];
+			var cIdx = ln.indexOf('//');
+			var code = cIdx >= 0 ? ln.slice(0, cIdx) : ln;
+			var cmt = cIdx >= 0 ? ln.slice(cIdx) : '';
+			var p = parseEditedMovesText(code);
+			var cnt = p.ok ? p.tokens.length : 0;
+			lineMeta.push({ cnt: cnt, cmt: cmt, raw: ln });
+			totalOrig += cnt;
+		}
+		if (lineMeta.length === 0) return newTokenStrs.join(' ');
+		// Distribute tokens back across original lines preserving comments
+		var out = [];
+		var cursor = 0;
+		var delta = newTokenStrs.length - totalOrig;
+		for (var li = 0; li < lineMeta.length; li++) {
+			var take = lineMeta[li].cnt;
+			if (li === lineMeta.length - 1) {
+				take = Math.max(0, newTokenStrs.length - cursor);
+			} else if (delta !== 0 && take > 0 && li === lineMeta.length - 1) {
+				take = Math.max(0, take + delta);
+			}
+			var slice = newTokenStrs.slice(cursor, cursor + take);
+			cursor += take;
+			var txt = slice.join(' ');
+			if (lineMeta[li].cmt) {
+				out.push(txt ? (txt + ' ' + lineMeta[li].cmt) : lineMeta[li].cmt);
+			} else if (txt) {
+				out.push(txt);
+			}
+		}
+		if (cursor < newTokenStrs.length) {
+			var rem = newTokenStrs.slice(cursor).join(' ');
+			if (out.length > 0) out[out.length - 1] = out[out.length - 1] + ' ' + rem;
+			else out.push(rem);
+		}
+		return out.join('\n');
+	}
+
+	function suggestReconEditFixForFullText(rec, rawText) {
+		if (!rec) return null;
+		// 1) Try cleaning glued tokens / apostrophes / notation first
+		var cleaned = autoCleanReconText(rawText);
+		if (cleaned !== null && cleaned.trim() !== String(rawText || '').trim()) {
+			var resClean = buildEditedMovesFromFullText(rec, cleaned);
+			if (resClean.ok) {
+				return { suggestedText: cleaned, moves: resClean.moves, reasonKey: 'format', detail: '' };
+			}
+		}
+		var workingText = cleaned !== null ? cleaned : String(rawText || '');
+		var parsed = parseEditedMovesText(workingText);
+		if (!parsed.ok || !parsed.tokens.length) return null;
+
+		var toks = parsed.tokens.map(function (t) { return t.str; });
+		var origStrs = (rec.moves || []).map(function (m) { return m.str; });
+		var targetEnd = evalMovesCubieAndOri(rec.scramble, rec.moves || []);
+		var scrState = evalMovesCubieAndOri(rec.scramble, []);
+
+		// Find diff window between user's edited full text and original rec.moves
+		var pfx = 0;
+		while (pfx < toks.length && pfx < origStrs.length && toks[pfx] === origStrs[pfx]) pfx++;
+		var sfx = 0;
+		while (sfx < (toks.length - pfx) && sfx < (origStrs.length - pfx) &&
+			toks[toks.length - 1 - sfx] === origStrs[origStrs.length - 1 - sfx]) {
+			sfx++;
+		}
+
+		function verifyFullCand(candToks, reasonKey, detail) {
+			var c = evalFromCubieState(scrState.c, scrState.ori, candToks);
+			if (!c.isEqual(targetEnd.c)) return null;
+			var rebuilt = rebuildFullTextWithTokens(workingText, candToks);
+			var res = buildEditedMovesFromFullText(rec, rebuilt);
+			if (!res.ok) return null;
+			return { suggestedText: rebuilt, moves: res.moves, reasonKey: reasonKey, detail: detail || '' };
+		}
+
+		// 2) Auto-conjugate tail after an orientation change (e.g. user changed/deleted a y/x/z rotation or wide move in Text mode!)
+		var tbl = getMoveConjTable();
+		if (tbl && pfx < toks.length) {
+			var splitMax = Math.min(toks.length - 1, pfx + 5);
+			var splitMin = Math.max(0, pfx - 1);
+			for (var sp = splitMin; sp <= splitMax; sp++) {
+				var prefToks = toks.slice(0, sp + 1);
+				var tailToks = toks.slice(sp + 1);
+				if (!tailToks.length) continue;
+				var prefState = evalFromCubieState(scrState.c, scrState.ori, prefToks);
+				for (var d = 1; d < 24; d++) {
+					var map = tbl[d];
+					if (!map) continue;
+					var conjTail = new Array(tailToks.length);
+					for (var ti = 0; ti < tailToks.length; ti++) {
+						conjTail[ti] = map[tailToks[ti]] || tailToks[ti];
+					}
+					var cEnd = evalFromCubieState(prefState, prefState.ori, conjTail);
+					if (cEnd.isEqual(targetEnd.c)) {
+						var hitConj = verifyFullCand(prefToks.concat(conjTail), 'conjugate_tail', '');
+						if (hitConj) return hitConj;
+					}
+				}
+			}
+		}
+
+		// 3) Single-edit repair focused around the user's edited region
+		var winLo = Math.max(0, pfx - 2);
+		var winHi = Math.min(toks.length, toks.length - sfx + 2);
+		var hit = null;
+
+		// 3a) Same-face modifier / wide typo in edited window
+		for (var i = winLo; i < winHi; i++) {
+			var vars = getSameFaceVariants(toks[i]);
+			for (var vi = 0; vi < vars.length; vi++) {
+				var c1 = toks.slice();
+				c1[i] = vars[vi];
+				hit = verifyFullCand(c1, 'modifier', toks[i] + ' → ' + vars[vi]);
+				if (hit) return hit;
+			}
+		}
+		// 3b) Adjacent swap in edited window
+		for (var sw = winLo; sw + 1 < winHi; sw++) {
+			if (toks[sw] === toks[sw + 1]) continue;
+			var c2 = toks.slice();
+			c2[sw] = toks[sw + 1];
+			c2[sw + 1] = toks[sw];
+			hit = verifyFullCand(c2, 'swap', toks[sw] + ' ' + toks[sw + 1] + ' → ' + toks[sw + 1] + ' ' + toks[sw]);
+			if (hit) return hit;
+		}
+		// 3c) Delete 1 extra move in edited window
+		if (toks.length > 1) {
+			for (var di = winHi - 1; di >= winLo; di--) {
+				var c3 = toks.slice(0, di).concat(toks.slice(di + 1));
+				hit = verifyFullCand(c3, 'delete', toks[di]);
+				if (hit) return hit;
+			}
+		}
+		// 3d) Insert 1 missing move in edited window (bounded to <=10 positions for speed)
+		if (winHi - winLo <= 10) {
+			for (var pos = winHi; pos >= winLo; pos--) {
+				for (var ci = 0; ci < SMART_CANDIDATE_MOVES.length; ci++) {
+					var ins = SMART_CANDIDATE_MOVES[ci];
+					var c4 = toks.slice(0, pos).concat([ins], toks.slice(pos));
+					hit = verifyFullCand(c4, 'insert', ins);
+					if (hit) return hit;
+				}
+			}
+			// 3e) Replace 1 wrong move in edited window
+			for (var si = winLo; si < winHi; si++) {
+				for (var sci = 0; sci < SMART_CANDIDATE_MOVES.length; sci++) {
+					var rep = SMART_CANDIDATE_MOVES[sci];
+					if (rep === toks[si]) continue;
+					var c5 = toks.slice();
+					c5[si] = rep;
+					hit = verifyFullCand(c5, 'replace', toks[si] + ' → ' + rep);
+					if (hit) return hit;
+				}
+			}
+		}
+		return null;
+	}
+
 	function loadSavedEditedMoves(scrambleStr, rawSolStr, rawTokens) {
 		if (!CSTPP.getReconEdit || !rawSolStr) return null;
 		var saved = CSTPP.getReconEdit(scrambleStr, rawSolStr);
@@ -3748,43 +4130,119 @@
 			if (typeof ctx.restore === 'function') ctx.restore();
 		}
 
-		// 3) Clean step labels underneath with tiny crisp square swatch
-		ctx.font = '600 9.5px system-ui, -apple-system, sans-serif';
+		// 3) Clean step labels underneath with tiny crisp square swatch (ALWAYS shows every stage, never drops half!)
 		ctx.textBaseline = 'top';
-		var lblColor = darkTheme ? 'rgba(203,213,225,0.72)' : 'rgba(51,65,85,0.74)';
-		var lastLabelRight = -10;
+		var lblColor = darkTheme ? 'rgba(203,213,225,0.78)' : 'rgba(51,65,85,0.80)';
 		var lblY = barTop + barH + 3;
-		if (inspMs > 0) {
-			var iw = (inspMs / spanMs) * w;
-			if (iw >= 28) {
-				ctx.fillStyle = getTimelineStepColor('inspection', rec, darkTheme);
-				ctx.fillRect(1, lblY + 2, 4, 4);
-				ctx.fillStyle = lblColor;
-				ctx.fillText('INSP', 7, lblY);
-				lastLabelRight = 7 + ctx.measureText('INSP').width + 5;
-			}
-		}
-		var SHORT_STEP_LABELS = {
-			daisy: 'Dsy', cross: 'Cr', flayer: 'FL', slayer: 'SL', lledges: 'LLE', llcorners: 'LLC',
-			eocross: 'EOC', eoline: 'EOL', block1: 'B1', block2: 'B2'
+		var CROSS_FACE_LETTERS = ['W', 'R', 'G', 'Y', 'O', 'B']; // URFDLB: 0=White(U),1=Red(R),2=Green(F),3=Yellow(D),4=Orange(L),5=Blue(B)
+		var crossIdx = (rec && typeof rec.crossFace === 'number' && rec.crossFace >= 0 && rec.crossFace < 6) ? rec.crossFace : 3;
+		var crossLetter = CROSS_FACE_LETTERS[crossIdx] || 'Y';
+
+		var FULL_STEP_LABELS = {
+			daisy: 'Daisy', flayer: 'FL', slayer: 'SL', lledges: 'LLE', llcorners: 'LLC',
+			eocross: 'EOC', eoline: 'EOL', block1: 'FB', block2: 'SB'
 		};
+		var COMPACT_STEP_LABELS = {
+			daisy: 'Dsy', flayer: 'FL', slayer: 'SL', lledges: 'LLE', llcorners: 'LLC',
+			eocross: 'EOC', eoline: 'EOL', block1: 'B1', block2: 'B2',
+			f2l1: 'F1', f2l2: 'F2', f2l3: 'F3', f2l4: 'F4'
+		};
+
+		function resolveStepLegendLabel(lst, compact) {
+			if (lst.id === 'cross') {
+				var lb = String(lst.label || '').toLowerCase();
+				if (lb.indexOf('xxcross') !== -1) return crossLetter + (compact ? ' XXC' : ' XXCross');
+				if (lb.indexOf('xcross') !== -1) return crossLetter + (compact ? ' XC' : ' XCross');
+				return crossLetter + ' Cross';
+			}
+			if (compact && COMPACT_STEP_LABELS[lst.id]) return COMPACT_STEP_LABELS[lst.id];
+			if (FULL_STEP_LABELS[lst.id]) return FULL_STEP_LABELS[lst.id];
+			return String(lst.id || '').toUpperCase();
+		}
+
+		var rawLegendItems = [];
+		if (inspMs > 0) {
+			rawLegendItems.push({
+				color: getTimelineStepColor('inspection', rec, darkTheme),
+				fullLbl: 'INSP',
+				compactLbl: 'In',
+				anchorX: 1
+			});
+		}
 		for (var li = 0; li < rec.steps.length; li++) {
 			var lst = rec.steps[li];
 			if (!lst || lst.isInspection || lst.isSkip) continue;
-			var lx0 = ((inspMs + lst.startMs) / spanMs) * w;
-			var lx1 = ((inspMs + lst.endMs) / spanMs) * w;
-			if (lx1 - lx0 < 24 || lx0 < lastLabelRight + 4) continue;
-			var shortLbl = SHORT_STEP_LABELS[lst.id] || lst.id.toUpperCase();
-			var stCol = getTimelineStepColor(lst.id, rec, darkTheme);
-			var drawSwatch = (lx1 - lx0 >= 30);
-			var tx = lx0 + (drawSwatch ? 7 : 2);
-			if (drawSwatch) {
-				ctx.fillStyle = stCol;
-				ctx.fillRect(lx0 + 1, lblY + 2, 4, 4);
+			var lx0 = ((inspMs + (lst.startMs || 0)) / spanMs) * w;
+			rawLegendItems.push({
+				color: getTimelineStepColor(lst.id, rec, darkTheme),
+				fullLbl: resolveStepLegendLabel(lst, false),
+				compactLbl: resolveStepLegendLabel(lst, true),
+				anchorX: Math.max(1, lx0)
+			});
+		}
+
+		if (rawLegendItems.length > 0) {
+			// Pick the crispest font + label tier where ALL stages fit cleanly inside width w with zero overlap
+			var tiers = [
+				{ fontPx: 9.5, compact: false, swatch: 4, swGap: 2.5, gap: 6 },
+				{ fontPx: 8.5, compact: false, swatch: 4, swGap: 2, gap: 4.5 },
+				{ fontPx: 8.5, compact: true, swatch: 3.5, swGap: 2, gap: 4 },
+				{ fontPx: 7.5, compact: true, swatch: 3, swGap: 1.5, gap: 3 }
+			];
+			var chosen = tiers[tiers.length - 1];
+			var measured = null;
+			for (var ti = 0; ti < tiers.length; ti++) {
+				var tr = tiers[ti];
+				ctx.font = '600 ' + tr.fontPx + 'px system-ui, -apple-system, sans-serif';
+				var totW = 0;
+				var widths = [];
+				for (var wi = 0; wi < rawLegendItems.length; wi++) {
+					var txt = tr.compact ? rawLegendItems[wi].compactLbl : rawLegendItems[wi].fullLbl;
+					var tw = (typeof ctx.measureText === 'function') ? ctx.measureText(txt).width : (txt.length * tr.fontPx * 0.6);
+					var iwItem = tr.swatch + tr.swGap + tw;
+					widths.push({ txt: txt, w: iwItem });
+					totW += iwItem + (wi > 0 ? tr.gap : 0);
+				}
+				if (totW <= w - 2 || ti === tiers.length - 1) {
+					chosen = tr;
+					measured = widths;
+					break;
+				}
 			}
-			ctx.fillStyle = lblColor;
-			ctx.fillText(shortLbl, tx, lblY);
-			lastLabelRight = tx + ctx.measureText(shortLbl).width + 4;
+			ctx.font = '600 ' + chosen.fontPx + 'px system-ui, -apple-system, sans-serif';
+
+			// Forward push + backward pull layout: anchors each label near its segment with zero overlap & zero drops
+			var xs = new Array(rawLegendItems.length);
+			for (var xi = 0; xi < rawLegendItems.length; xi++) {
+				xs[xi] = rawLegendItems[xi].anchorX;
+				if (xi > 0) {
+					var minX = xs[xi - 1] + measured[xi - 1].w + chosen.gap;
+					if (xs[xi] < minX) xs[xi] = minX;
+				}
+			}
+			var lastIdx = rawLegendItems.length - 1;
+			var maxLastX = w - 1 - measured[lastIdx].w;
+			if (xs[lastIdx] > maxLastX) {
+				xs[lastIdx] = maxLastX;
+				for (var bi = lastIdx - 1; bi >= 0; bi--) {
+					var maxX = xs[bi + 1] - chosen.gap - measured[bi].w;
+					if (xs[bi] > maxX) xs[bi] = maxX;
+				}
+			}
+			if (xs[0] < 1) {
+				var shift = 1 - xs[0];
+				for (var si2 = 0; si2 < xs.length; si2++) xs[si2] += shift;
+			}
+
+			var swY = lblY + Math.max(1, Math.round((chosen.fontPx - chosen.swatch) * 0.5));
+			for (var di = 0; di < rawLegendItems.length; di++) {
+				var drawX = xs[di];
+				if (drawX + measured[di].w > w + 2) break;
+				ctx.fillStyle = rawLegendItems[di].color;
+				ctx.fillRect(drawX, swY, chosen.swatch, chosen.swatch);
+				ctx.fillStyle = lblColor;
+				ctx.fillText(measured[di].txt, drawX + chosen.swatch + chosen.swGap, lblY);
+			}
 		}
 
 		// 5) Refined crisp rectangular playhead cursor (soft halo + clean 1.5px line + tiny square tick)
@@ -5015,6 +5473,28 @@
 		var editMode = 'off'; // 'off' | 'interactive' | 'text'
 		var activeRotEditIdx = -1;
 		var inlineEditStepIdx = -1;
+		var editUndoStack = [];
+		var editRedoStack = [];
+
+		function cloneMoveArr(arr) {
+			return (arr || []).map(function (m) {
+				return { str: m.str, isRot: !!m.isRot, ts: m.ts, isInspection: !!m.isInspection };
+			});
+		}
+
+		function formatSmartFixReason(sug) {
+			if (!sug) return '';
+			var det = sug.detail || '';
+			if (sug.reasonKey === 'format') return L('fixed spacing / notation', 'исправлены пробелы / нотация', 'espacios / notación corregidos', '表記・スペースを修正');
+			if (sug.reasonKey === 'leading_rot') return L('added rotation ' + det, 'добавлен поворот ' + det, 'rotación añadida ' + det, '持ち替え ' + det + ' を追加');
+			if (sug.reasonKey === 'modifier') return L('changed ' + det, 'заменено ' + det, 'cambiado ' + det, det + ' に修正');
+			if (sug.reasonKey === 'swap') return L('swapped ' + det, 'переставлено ' + det, 'intercambiado ' + det, det + ' を入替');
+			if (sug.reasonKey === 'delete') return L('removed extra ' + det, 'удалён лишний ход ' + det, 'eliminado giro extra ' + det, '余分な ' + det + ' を削除');
+			if (sug.reasonKey === 'insert') return L('added missing ' + det, 'добавлен пропущенный ход ' + det, 'añadido giro faltante ' + det, '不足していた ' + det + ' を追加');
+			if (sug.reasonKey === 'replace') return L('changed ' + det, 'заменено ' + det, 'cambiado ' + det, det + ' に変更');
+			if (sug.reasonKey === 'conjugate_tail') return L('auto-adjusted following moves', 'подстроены ходы после смены ориентации', 'giros siguientes ajustados automáticamente', '後続手順を自動調整');
+			return det;
+		}
 		var btnMode = document.createElement('input');
 		btnMode.type = 'button';
 		btnMode.value = L('View: CubeDB (', 'Вид: CubeDB (', 'Vista: CubeDB (', '表示: CubeDB (') + formatMethodBadge(rec) + ')';
@@ -5115,10 +5595,15 @@
 			return lines.join('\n');
 		}
 
-		function applyUpdatedReconMoves(nextMoves, isManualEdit, keepEditMode) {
+		function applyUpdatedReconMoves(nextMoves, isManualEdit, keepEditMode, historyOp) {
 			stopPlayback();
 			activeRotEditIdx = -1;
 			inlineEditStepIdx = -1;
+			if (historyOp !== 'undo' && historyOp !== 'redo') {
+				editUndoStack.push({ moves: cloneMoveArr(rec.moves), sourceMode: rec.sourceMode });
+				if (editUndoStack.length > 50) editUndoStack.shift();
+				editRedoStack = [];
+			}
 			if (!keepEditMode) {
 				editMode = 'off';
 				btnEdit.classList.remove('is-active');
@@ -5134,9 +5619,14 @@
 				if (CSTPP.deleteReconEdit) {
 					CSTPP.deleteReconEdit(rec.scramble, rec.rawSol);
 				}
-				var fresh = reconstructSolve(scrambleStr, rawSolStr, reconExecMs, null, activeMethod);
-				rec.moves = fresh.moves;
-				rec.sourceMode = fresh.sourceMode;
+				if (nextMoves && Array.isArray(nextMoves) && (historyOp === 'undo' || historyOp === 'redo')) {
+					rec.moves = nextMoves;
+					rec.sourceMode = (hasGyroFrames ? 'gyro' : 'auto');
+				} else {
+					var fresh = reconstructSolve(scrambleStr, rawSolStr, reconExecMs, null, activeMethod);
+					rec.moves = fresh.moves;
+					rec.sourceMode = fresh.sourceMode;
+				}
 			}
 			clearStmCache();
 
@@ -5188,6 +5678,22 @@
 			highlightMove(curStep);
 		}
 
+		function performEditUndo() {
+			if (!editUndoStack.length) return false;
+			editRedoStack.push({ moves: cloneMoveArr(rec.moves), sourceMode: rec.sourceMode });
+			var prev = editUndoStack.pop();
+			applyUpdatedReconMoves(prev.moves, prev.sourceMode === 'edited', editMode === 'interactive', 'undo');
+			return true;
+		}
+
+		function performEditRedo() {
+			if (!editRedoStack.length) return false;
+			editUndoStack.push({ moves: cloneMoveArr(rec.moves), sourceMode: rec.sourceMode });
+			var nxt = editRedoStack.pop();
+			applyUpdatedReconMoves(nxt.moves, nxt.sourceMode === 'edited', editMode === 'interactive', 'redo');
+			return true;
+		}
+
 		var ROT_PICKER_OPTS = ['y', "y'", 'y2', 'x', "x'", 'x2', 'z', "z'", 'z2'];
 
 		function renderAlgBox() {
@@ -5227,10 +5733,17 @@
 				btnCancelEd.value = L('Cancel', 'Отмена', 'Cancelar', 'キャンセル');
 
 				var lastValidMoves = null;
+				var sugRow = document.createElement('div');
+				sugRow.className = 'cstpp-recons-sug-row';
+				sugRow.style.display = 'none';
+				var lastSug = null;
 				function validateFull() {
 					var res = buildEditedMovesFromFullText(rec, ta.value);
 					if (res.ok) {
 						lastValidMoves = res.moves;
+						lastSug = null;
+						sugRow.style.display = 'none';
+						sugRow.innerHTML = '';
 						var cStm = countCanonicalStm(res.moves);
 						stMsg.className = 'cstpp-recons-editor-status is-ok';
 						stMsg.textContent = L('✓ Valid (' + cStm + ' STM)', '✓ Корректно (' + cStm + ' STM)', '✓ Válido (' + cStm + ' STM)', '✓ 有効 (' + cStm + ' STM)');
@@ -5240,6 +5753,28 @@
 						stMsg.className = 'cstpp-recons-editor-status is-err';
 						stMsg.textContent = '✗ ' + formatEditError(res);
 						btnSaveEd.disabled = true;
+						lastSug = suggestReconEditFixForFullText(rec, ta.value);
+						sugRow.innerHTML = '';
+						if (lastSug) {
+							var spLbl = document.createElement('span');
+							spLbl.className = 'cstpp-recons-sug-txt';
+							spLbl.textContent = L('Smart fix: ', 'Умная подсказка: ', 'Sugerencia: ', '自動修正候補: ') + formatSmartFixReason(lastSug);
+							var bApply = document.createElement('input');
+							bApply.type = 'button';
+							bApply.className = 'cstpp-recons-sug-btn';
+							bApply.value = L('Apply fix', 'Применить', 'Aplicar', '適用');
+							bApply.addEventListener('click', function () {
+								if (!lastSug) return;
+								ta.value = lastSug.suggestedText;
+								validateFull();
+								try { ta.focus(); } catch (e) {}
+							});
+							sugRow.appendChild(spLbl);
+							sugRow.appendChild(bApply);
+							sugRow.style.display = '';
+						} else {
+							sugRow.style.display = 'none';
+						}
 					}
 				}
 				ta.addEventListener('input', validateFull);
@@ -5278,6 +5813,7 @@
 				bar.appendChild(btnCancelEd);
 				edWrap.appendChild(ta);
 				edWrap.appendChild(bar);
+				edWrap.appendChild(sugRow);
 				algBox.appendChild(edWrap);
 				validateFull();
 				setTimeout(function () { try { ta.focus(); } catch (e) {} }, 0);
@@ -5296,6 +5832,22 @@
 					'Haz clic en cualquier rotación (x/y/z) para cambiarla y ajustar los giros siguientes · ✎ para editar',
 					'回転 (x/y/z) をクリックすると変更し後続手順を自動調整 · ✎ で行編集'
 				);
+				var btnUndoEd = document.createElement('input');
+				btnUndoEd.type = 'button';
+				btnUndoEd.className = 'cstpp-recons-inline-btn';
+				btnUndoEd.value = '↶';
+				btnUndoEd.disabled = !editUndoStack.length;
+				btnUndoEd.title = L('Undo (Ctrl+Z)', 'Отменить (Ctrl+Z)', 'Deshacer (Ctrl+Z)', '元に戻す (Ctrl+Z)');
+				btnUndoEd.addEventListener('click', function () { performEditUndo(); });
+
+				var btnRedoEd = document.createElement('input');
+				btnRedoEd.type = 'button';
+				btnRedoEd.className = 'cstpp-recons-inline-btn';
+				btnRedoEd.value = '↷';
+				btnRedoEd.disabled = !editRedoStack.length;
+				btnRedoEd.title = L('Redo (Ctrl+Shift+Z)', 'Повторить (Ctrl+Shift+Z)', 'Rehacer (Ctrl+Shift+Z)', 'やり直す (Ctrl+Shift+Z)');
+				btnRedoEd.addEventListener('click', function () { performEditRedo(); });
+
 				var btnSwitchText = document.createElement('input');
 				btnSwitchText.type = 'button';
 				btnSwitchText.className = 'cstpp-recons-inline-btn';
@@ -5319,6 +5871,8 @@
 					highlightMove(curStep);
 				});
 				eBanner.appendChild(eHint);
+				eBanner.appendChild(btnUndoEd);
+				eBanner.appendChild(btnRedoEd);
 				eBanner.appendChild(btnSwitchText);
 				eBanner.appendChild(btnDoneEdit);
 				algBox.appendChild(eBanner);
@@ -5387,21 +5941,53 @@
 						errRow.className = 'cstpp-recons-inline-err';
 
 						var validMoves = null;
+						var inlineSug = null;
 						function validateInline() {
 							var res = buildEditedMovesForStepReplace(rec, stepIdx, inp.value);
 							if (res.ok) {
 								validMoves = res.moves;
+								inlineSug = null;
 								ind.className = 'cstpp-recons-inline-ind is-ok';
 								ind.textContent = '✓';
 								bOk.disabled = false;
-								errRow.textContent = '';
+								errRow.innerHTML = '';
 								errRow.style.display = 'none';
 							} else {
 								validMoves = null;
 								ind.className = 'cstpp-recons-inline-ind is-err';
 								ind.textContent = '✗';
 								bOk.disabled = true;
-								errRow.textContent = formatEditError(res);
+								errRow.innerHTML = '';
+								var eTxt = document.createElement('span');
+								eTxt.textContent = formatEditError(res);
+								errRow.appendChild(eTxt);
+								inlineSug = suggestReconEditFixForStep(rec, stepIdx, inp.value);
+								if (inlineSug) {
+									var sWrap = document.createElement('div');
+									sWrap.className = 'cstpp-recons-sug-row';
+									var sSpan = document.createElement('span');
+									sSpan.className = 'cstpp-recons-sug-txt';
+									var sCode = document.createElement('code');
+									sCode.className = 'cstpp-recons-sug-code';
+									sCode.textContent = inlineSug.suggestedText;
+									sSpan.appendChild(document.createTextNode(L('Did you mean: ', 'Возможно, вы имели в виду: ', '¿Quisiste decir: ', 'もしかして: ')));
+									sSpan.appendChild(sCode);
+									var rTxt = formatSmartFixReason(inlineSug);
+									if (rTxt) sSpan.appendChild(document.createTextNode(' (' + rTxt + ')'));
+									var bApplyIn = document.createElement('input');
+									bApplyIn.type = 'button';
+									bApplyIn.className = 'cstpp-recons-sug-btn';
+									bApplyIn.value = L('Apply', 'Применить', 'Aplicar', '適用');
+									bApplyIn.addEventListener('click', function (ev) {
+										ev.stopPropagation();
+										if (inlineSug && inlineSug.moves) {
+											applyUpdatedReconMoves(inlineSug.moves, true, isIntEdit);
+										}
+									});
+									sWrap.appendChild(sSpan);
+									sWrap.appendChild(bApplyIn);
+									errRow.appendChild(sWrap);
+								}
 								errRow.style.display = '';
 							}
 						}
@@ -6381,6 +6967,21 @@
 				renderAlgBox();
 				return;
 			}
+			if ((e.ctrlKey || e.metaKey) && !e.altKey && (editMode !== 'off' || editUndoStack.length > 0 || editRedoStack.length > 0)) {
+				if (e.code === 'KeyZ' || String(e.key || '').toLowerCase() === 'z') {
+					e.preventDefault();
+					e.stopImmediatePropagation();
+					if (e.shiftKey) performEditRedo();
+					else performEditUndo();
+					return;
+				}
+				if (e.code === 'KeyY' || String(e.key || '').toLowerCase() === 'y') {
+					e.preventDefault();
+					e.stopImmediatePropagation();
+					performEditRedo();
+					return;
+				}
+			}
 			if (e.code === 'Space') {
 				e.preventDefault();
 				e.stopImmediatePropagation();
@@ -6555,6 +7156,8 @@
 			replaceRotationAndConjugateTail: replaceRotationAndConjugateTail,
 			buildEditedMovesForStepReplace: buildEditedMovesForStepReplace,
 			buildEditedMovesFromFullText: buildEditedMovesFromFullText,
+			suggestReconEditFixForStep: suggestReconEditFixForStep,
+			suggestReconEditFixForFullText: suggestReconEditFixForFullText,
 			openCubeDbModal: openCubeDbModal,
 			buildCubeDbUrl: buildCubeDbUrl,
 			buildAo1kUrl: buildAo1kUrl,

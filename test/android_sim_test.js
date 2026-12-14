@@ -47,7 +47,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.3.1',
+	version: '1.4.0',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -272,7 +272,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.3.1') throw new Error('Expected version 1.3.1, got ' + info.version);
+			if (info.version !== '1.4.0') throw new Error('Expected version 1.4.0, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -624,7 +624,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				const extHelpKeys = [
 					'cstppMethod', 'cstppInsTime', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
 					'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts', 'cstppBldSilent',
-					'cstppRecAlerts', 'cstppRecSound', 'cstppMetronome', 'cstppMetronomeTps', 'cstppAutoBackup',
+					'cstppRecAlerts', 'cstppRecSound', 'cstppAutoBackup',
 					'cstppBackupsBtn', 'cstppToolsManage', 'giiGyroMode', 'giiGyroDriftComp',
 					'giiIncInsp', 'giiGyroReset', 'giiStateReset', 'giiStackmatSim', 'giiStackmatPlus2',
 					'giiStackmatStartMs', 'giiStackmatStopMs', 'giiScrSound', 'cstppVcubeKeybinds'
@@ -689,7 +689,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (res.insp0 !== 7350 || res.insp1 !== -1) {
 				throw new Error('Inspection time stat mismatch (expected 7350 & -1): ' + JSON.stringify(res));
 			}
-			if (optChk.optHelpCount !== 28 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
+			if (optChk.optHelpCount !== 26 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
 				optChk.gyroVals.join(',') !== 'on,off' || !optChk.vrcMpVals.includes('beginner') ||
 				optChk.vrcMpVals.includes('cf4op') || optChk.vrcMpVals.includes('cf4o2p2') ||
 				!optChk.methodVals.includes('beginner') || !optChk.hasNewControls ||
@@ -1009,7 +1009,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.3.1' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.4.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}
@@ -1292,6 +1292,99 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			console.log('         Custom count-up inspection E2E:', JSON.stringify(insTexts));
 			if (insTexts.lcd.indexOf('-') !== -1 || insTexts.act.some(function (t) { return t.indexOf('-') !== -1; })) {
 				throw new Error('Custom count-up inspection displayed negative number: ' + JSON.stringify(insTexts));
+			}
+		});
+
+		// =========================================================================
+		// TEST 17: v1.4.0 Real Chromium reload preserves csTimer++ scramble + Recon Edit Ctrl+Z/Ctrl+Shift+Z & Smart Auto-Fix
+		// =========================================================================
+		await runTest('17. v1.4.0: Real browser reload preserves csTimer++ scramble + Recon Edit Undo/Redo & Smart Auto-Fix', async () => {
+			// A) Recon Edit Ctrl+Z / Ctrl+Shift+Z + Smart Auto-Fix inside live Auto-Recon modal
+			const editRes = await cdp.eval(`(async () => {
+				const scr = "R U R' U' F' U F";
+				const raw = "F'@100 U'@220 F@340 U@460 R@580 U'@700 R'@820";
+				window.__CSTIMER_PP__.recons.openCubeDbModal(scr, raw, { solveMs: 820, title: '0.82' });
+				await new Promise(r => setTimeout(r, 120));
+				const btnEd = document.querySelector('.cstpp-recons-edit-btn');
+				btnEd.click();
+				await new Promise(r => setTimeout(r, 40));
+				const beforeText = Array.from(document.querySelectorAll('.cstpp-recons-mv')).map(s => s.textContent).join(' ');
+				const stepBtns = document.querySelectorAll('.cstpp-recons-step-edit-ico');
+				const stepBtn = stepBtns[stepBtns.length - 1];
+				stepBtn.click();
+				await new Promise(r => setTimeout(r, 40));
+				const inp = document.querySelector('.cstpp-recons-inline-input');
+				const origLine = inp.value;
+				// Introduce a 1-move typo (drop prime on last move) -> Smart Fix suggests exact repair
+				const parts = origLine.trim().split(/\\s+/);
+				const last = parts[parts.length - 1];
+				parts[parts.length - 1] = last.endsWith("'") ? last.slice(0, -1) : (last + "'");
+				inp.value = parts.join(' ');
+				inp.dispatchEvent(new Event('input', { bubbles: true }));
+				await new Promise(r => setTimeout(r, 40));
+				const sugBtn = document.querySelector('.cstpp-recons-sug-btn');
+				const hadSug = !!sugBtn;
+				// Now test a real state-preserving change (prepend y' to first non-empty step, or swap rotation) + Undo/Redo!
+				const cancelBtn = document.querySelectorAll('.cstpp-recons-inline-btn')[1];
+				if (cancelBtn) cancelBtn.click();
+				await new Promise(r => setTimeout(r, 30));
+				// Re-edit first step with a rotation change so moves visibly change -> then Ctrl+Z / Ctrl+Shift+Z
+				const step0Btn = document.querySelector('.cstpp-recons-step-edit-ico');
+				step0Btn.click();
+				await new Promise(r => setTimeout(r, 30));
+				const inp0 = document.querySelector('.cstpp-recons-inline-input');
+				const orig0 = inp0.value;
+				inp0.value = "y " + orig0.replace(/^y\\s+/, '');
+				// Use smart fix or valid change: actually adding trailing y' is always valid & auto-conjugates tail!
+				inp0.value = orig0 + " y'";
+				inp0.dispatchEvent(new Event('input', { bubbles: true }));
+				await new Promise(r => setTimeout(r, 30));
+				const okIn = document.querySelector('.cstpp-recons-inline-btn.is-ok');
+				if (okIn && !okIn.disabled) okIn.click();
+				await new Promise(r => setTimeout(r, 50));
+				const afterEditText = Array.from(document.querySelectorAll('.cstpp-recons-mv')).map(s => s.textContent).join(' ');
+				document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true }));
+				await new Promise(r => setTimeout(r, 40));
+				const afterUndoText = Array.from(document.querySelectorAll('.cstpp-recons-mv')).map(s => s.textContent).join(' ');
+				document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+				await new Promise(r => setTimeout(r, 40));
+				const afterRedoText = Array.from(document.querySelectorAll('.cstpp-recons-mv')).map(s => s.textContent).join(' ');
+				const okBtn = document.querySelector('.dialog input[type="button"][value="OK"]');
+				if (okBtn) okBtn.click();
+				return { hadSug, beforeText, afterEditText, afterUndoText, afterRedoText };
+			})()`);
+			console.log('         Recon Edit Undo/Redo & Smart Fix:', JSON.stringify(editRes));
+			if (!editRes.hadSug || editRes.afterEditText === editRes.beforeText || editRes.afterUndoText !== editRes.beforeText || editRes.afterRedoText !== editRes.afterEditText) {
+				throw new Error('Recon Edit Undo/Redo or Smart Auto-Fix failed: ' + JSON.stringify(editRes));
+			}
+
+			// B) Select csTimer++ -> Cross (crossprac), toggle an unrelated prop, reload page, verify crossprac persists!
+			await cdp.eval(`(() => {
+				kernel.setProp('scrType', 'crossprac');
+				kernel.setProp('useMilli', true);
+			})()`);
+			await sleep(120);
+			await cdp.send('Page.reload', {});
+			for (let i = 0; i < 60; i++) {
+				const ready = await cdp.eval('!!(window.__CSTIMER_PP__ && window.__CSTIMER_PP__.crossPractice)');
+				if (ready) break;
+				await sleep(150);
+			}
+			await sleep(200);
+			const afterReload = await cdp.eval(`(() => {
+				const sels = document.querySelectorAll('#scrambleDiv select');
+				const rawP = JSON.parse(localStorage['properties'] || '{}');
+				return {
+					propScrType: kernel.getProp('scrType'),
+					sel0Text: sels[0] && sels[0].options[sels[0].selectedIndex] ? sels[0].options[sels[0].selectedIndex].textContent : '',
+					sel1Val: sels[1] ? sels[1].value : '',
+					lsScrType: rawP.scrType,
+					lsCstppScrType: rawP.cstppScrType
+				};
+			})()`);
+			console.log('         csTimer++ scramble after real reload:', JSON.stringify(afterReload));
+			if (afterReload.propScrType !== 'crossprac' || afterReload.sel1Val !== 'crossprac' || afterReload.sel0Text !== 'csTimer++' || afterReload.lsScrType !== '333' || afterReload.lsCstppScrType !== 'crossprac') {
+				throw new Error('csTimer++ scramble did not persist across reload: ' + JSON.stringify(afterReload));
 			}
 		});
 

@@ -1,7 +1,7 @@
 # csTimer++
 
 **100% offline** Manifest V3 browser extension for [csTimer](https://cstimer.net/) (Desktop Chrome / Edge / Brave & Android Kiwi / Mises Browser).
-Zero external servers, zero telemetry, zero CDNs — all 3D WebGL rendering, solvers, reconstructions, and GIF/PNG exports run locally in your browser.
+Everything runs locally in your browser — no external servers, no telemetry, no CDNs.
 Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 <p align="center">
@@ -10,9 +10,9 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 ---
 
-## Download & Install / Скачать и установить
+## Download & Install
 
-👉 **[Download latest release (`csTimer++-v1.3.1.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+**[Download latest release (`csTimer++-v1.4.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).
@@ -26,7 +26,7 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 2. Open Extensions (`chrome://extensions` in Kiwi/Mises), enable **Developer mode**, and tap **+(from .zip/.crx/.user.js)** to install the `.zip` directly.
 3. Open or reload [cstimer.net](https://cstimer.net/).
 
-### How to Update / Как обновиться
+### How to Update
 1. Download the new `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**.
 2. Extract it **over your existing folder** (replacing old files).
 3. Go to `chrome://extensions` and click the **Reload (↻)** button on **csTimer++**.
@@ -34,34 +34,27 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 ---
 
-## Key Features / Основные возможности
+## Key Features
 
-- **3D SmartCube & Gyroscope (`GAN`, `MoYu`, `QiYi / X-Man Design`, `GoCube`, `Giiker`)**
-  - **GAN** (`Gen1 / Gen2 / Gen3 / Gen4 / GAN251Ui` — full bitwise gyro & battery).
-  - **MoYu** (`WCU_MY3* / WCU_MY32* / WCU_MY33* / WCU_MY22* 2x2 / ^S*` — WeiLong V10 AI, Super WeiLong AI, WeiPo V5 AI 2x2 with `0xAC`/`0xAB` gyro & battery; plus classic `MHC` MoYu AI with `0x1004` gyro & V1 battery/state).
-  - **QiYi / X-Man Design** (`QY-QYSC-A / QY-QYSC-S / XMD-TornadoV4-i` — X-Man Tornado V4 AI `0xCC` CRC-verified gyro, fixed MAC auto-inference, 11-slot move history, and instant battery updates).
-  - **GoCube / Rubik's Connected / Giiker** (`GoCube` real-time gyro & battery, `Rubiks Connected`, `Giiker` / `Mi Smart` timeout-safe battery).
-  - Custom offline Three.js WebGL 3D SmartCube with smooth gyro tracking, battery toolbar popup (synced with csTimer's active theme), configurable `Reset Gyro` / `Reset State` gestures, optional **Record inspection** gyro capture, optional **SmartCube scramble sound** (beep on wrong move / chime when scrambled), and opt-in yaw drift compensation.
-  - **Gyroscope Stackmat Simulation**: arm on table (green LCD), lift to start, drop on table to stop — with configurable start/stop hold times and optional WCA `+2` penalty detection (1 HTM off solved).
-- **CubeDB-Style 3D Auto-Reconstruction**
-  - Interactive 3D playback (continuous 60fps recorded gyro replay or smooth inferred rotations), redesigned soft **Recog + Exec** timeline with smoothed TPS curve, **5 solving methods** (CFOP, Roux, ZZ EOLine/EOCross, ZB, Beginner's), Optimal Cross / X-Cross / FB / ZZ Advisors, **Mini-Coach Solve Insights**, Extra Moves & AUF analyzer, direct **Open in CubeDB** & **Open in Ao1K (`ao1k.com`)** links, **one-click Copy Text (Discord / Telegram)**, and **100% offline Share PNG & animated GIF89a export**.
-- **`csTimer++` Scramble Category (right under `Input`)**
-  - 12 color-neutral auto-stop trainers for SmartCube & Virtual Cube, configurable via csTimer's native **Scramble Options (`⚙`) Length** input:
-    - **CFOP:** `Cross`, `X-Cross`, `XX-Cross`, `F2L`
-    - **ZZ:** `EOLine`, `EOCross`, `ZZ F2L`
-    - **Roux:** `First Block`, `F2B`, `Second Block`
-    - **Beginner's:** `Daisy`, `First Layer`
-- **Stats, Tools, Metronome & Local Auto-Backups**
-  - Canonical **STM** (synced 1:1 with timer turns/TPS), **Fluency %**, real pre-solve **inspection time**, Custom Inspection Time (`1–600s`), **Include inspection in time**, **TPS Metronome** for Lookahead, Auto-tagging, **Algorithm Statistics**, and customizable **Options → Tools** visibility manager (all tools enabled by default).
-  - **Automatic Local Session Backups** (compressed snapshots in `chrome.storage.local` with 1-click restore in Options → Global).
-- **Virtual Cube Keybind Editor**
-  - Full physical-key remapping (EN/RU layouts), `Space` binding, `Fw`/`Fw'`, `Rw/Lw/Uw/Dw/Fw` notation, `F`/`J` home-key highlights, and custom **Saved Presets**.
-- **Full Export / Import Compatibility**
-  - Exports all extension settings, presets, inspection times, and compact v3 gyro recordings inside standard csTimer exports — while remaining 100% compatible with vanilla csTimer even when the extension is disabled.
+- **3D SmartCube & Gyroscope Support**
+  - Works with **GAN**, **MoYu** (WeiLong AI / Super WeiLong / RS3M AI / WeiPo V5 2x2), **QiYi / X-Man Design** (Tornado V4 AI), **GoCube**, **Rubik's Connected**, and **Giiker** smartcubes.
+  - Smooth offline 3D WebGL cube with live gyroscope tracking, battery toolbar popup, quick `Reset Gyro` / `Reset State` gestures, optional scramble audio cues, and **Gyroscope Stackmat Simulation** (arm on table, lift to start, drop to stop, optional WCA `+2`).
+- **3D Auto-Reconstruction & Interactive Editor**
+  - Automatic 3D replay (with continuous recorded gyro or smooth inferred rotations) supporting **CFOP, Roux, ZZ, ZB, and Beginner's** methods.
+  - Visual **Recog + Exec** timeline with TPS curve, Optimal Cross / X-Cross / FB / ZZ Advisors, **Mini-Coach Insights**, and an interactive **Recon Editor** (click rotations to auto-adjust following moves, Undo/Redo, and smart auto-fix suggestions).
+  - Share solves with **Open in CubeDB**, **Open in Ao1K**, **Copy Text** (Discord / Telegram), and **offline PNG & animated GIF export**.
+- **Built-in Trainers (`csTimer++` Scramble Category)**
+  - 12 color-neutral auto-stop trainers right under `Input`: **Cross, X-Cross, XX-Cross, F2L** (CFOP), **EOLine, EOCross, ZZ F2L** (ZZ), **First Block, F2B, Second Block** (Roux), plus **Daisy** & **First Layer** (Beginner's).
+- **Enhanced Stats, Tools & Virtual Cube**
+  - Canonical **STM**, **Fluency %**, real pre-solve **inspection time**, custom inspection duration, automatic skip/X-Cross/Optimal Cross tagging, **Algorithm Statistics** (OLL/PLL/CMLL/COLL/ZBLL), and a customizable **Tools** menu.
+  - Full **Virtual Cube Keybind Editor** with physical key remapping (EN/RU), wide moves, `Space` binding, and saved presets.
+- **Automatic Local Backups & Safe Export / Import**
+  - Automatic local session snapshots (plus an automatic safety backup before every Import) with confirmation diffs before restoring.
+  - All extension settings, presets, recon edits, inspection times, and gyro recordings sync inside standard csTimer exports — while staying 100% compatible with vanilla csTimer.
 
 ---
 
-## License / Лицензия
+## License
 
 Copyright © 2026 **rudy-speedcuber**
 

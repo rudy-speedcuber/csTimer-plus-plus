@@ -396,13 +396,42 @@
 			};
 		}
 
-		var savedCustomScr = kernel.getProp ? kernel.getProp('cstppScrType', '') : '';
+		// Restore saved csTimer++ scramble type across page reloads (checks active session opt, localStorage properties, and kernel prop)
+		var savedCustomScr = '';
+		try {
+			var rawPropsStr = (typeof localStorage !== 'undefined') ? localStorage['properties'] : '';
+			if (rawPropsStr && typeof rawPropsStr === 'string' && rawPropsStr.charCodeAt(0) === 123) {
+				var parsedProps = JSON.parse(rawPropsStr);
+				var curSidStr = String((kernel.getProp && kernel.getProp('session', 1)) || parsedProps.session || 1);
+				if (typeof parsedProps.sessionData === 'string' && parsedProps.sessionData.charCodeAt(0) === 123) {
+					var parsedSd = JSON.parse(parsedProps.sessionData);
+					var sOptCur = parsedSd && parsedSd[curSidStr] && parsedSd[curSidStr].opt;
+					if (sOptCur && sOptCur.cstppScrType && (sOptCur.cstppScrType in AUTO_STOP_TYPES)) {
+						savedCustomScr = String(sOptCur.cstppScrType);
+					}
+				}
+				if (!savedCustomScr && parsedProps.cstppScrType && (parsedProps.cstppScrType in AUTO_STOP_TYPES)) {
+					savedCustomScr = String(parsedProps.cstppScrType);
+				}
+			}
+		} catch (e) {}
+		if (!savedCustomScr && kernel.getProp) {
+			var kSavedScr = String(kernel.getProp('cstppScrType', '') || '');
+			if (kSavedScr && (kSavedScr in AUTO_STOP_TYPES)) savedCustomScr = kSavedScr;
+		}
 		var selEls = document.querySelectorAll('#scrambleDiv select');
 		if (savedCustomScr && (savedCustomScr in AUTO_STOP_TYPES)) {
-			kernel.setProp('scrType', savedCustomScr);
+			if (kernel.getProp && kernel.getProp('scrType') === savedCustomScr) {
+				if (typeof kernel.pushSignal === 'function') {
+					kernel.pushSignal('property', ['scrType', savedCustomScr, 'modify']);
+				}
+			} else {
+				kernel.setProp('scrType', savedCustomScr);
+			}
 		} else if (selEls.length >= 2 && selEls[1] && selEls[1].value && !(selEls[1].value in AUTO_STOP_TYPES) && (kernel.getProp('scrType') in AUTO_STOP_TYPES)) {
 			kernel.setProp('scrType', selEls[1].value);
 		}
+		if (CSTPP.sanitizePropsForVanilla) CSTPP.sanitizePropsForVanilla();
 
 		CSTPP.crossPractice = {
 			SCR_TYPE: SCR_TYPE,

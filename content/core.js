@@ -1814,7 +1814,7 @@
 				}
 			}
 			if (loadedReconCnt > 0) emit('reconEditUpdated', loadedReconCnt);
-		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'recon_batch_saved' || ev.data.type === 'config_saved' || ev.data.type === 'backup_saved' || ev.data.type === 'backups_loaded') &&
+		} else if ((ev.data.type === 'gyro_batch_saved' || ev.data.type === 'insp_batch_saved' || ev.data.type === 'recon_batch_saved' || ev.data.type === 'config_saved' || ev.data.type === 'backup_saved' || ev.data.type === 'backups_loaded' || ev.data.type === 'backup_payload_loaded') &&
 			ev.data.data && ev.data.data.reqId) {
 			var fn = pendingBatchResolvers[ev.data.data.reqId];
 			if (fn) fn(ev.data.data);
@@ -3170,8 +3170,11 @@
 				resolve(res || { ok: true, id: snap.id });
 			};
 			pendingBatchResolvers[reqId] = finish;
-			var timeoutMs = isBridgePresent() ? 4000 : 120;
-			setTimeout(function () { finish({ ok: true, id: snap.id }); }, timeoutMs);
+			var hasBridge = isBridgePresent();
+			var timeoutMs = hasBridge ? 6000 : 120;
+			setTimeout(function () {
+				finish(hasBridge ? { ok: false, error: 'timeout', id: snap.id } : { ok: true, id: snap.id });
+			}, timeoutMs);
 			try {
 				window.postMessage({
 					__cstppBridge: true,
@@ -3202,10 +3205,15 @@
 				if (done) return;
 				done = true;
 				delete pendingBatchResolvers[reqId];
-				resolve((res && Array.isArray(res.list)) ? res.list : []);
+				var list = (res && Array.isArray(res.list)) ? res.list : [];
+				if (res && res.error) list._error = res.error;
+				resolve(list);
 			};
 			pendingBatchResolvers[reqId] = finish;
-			setTimeout(function () { finish({ list: [] }); }, 1200);
+			var hasBridge = isBridgePresent();
+			setTimeout(function () {
+				finish(hasBridge ? { list: [], error: 'timeout' } : { list: [] });
+			}, hasBridge ? 3000 : 150);
 			try {
 				window.postMessage({
 					__cstppBridge: true,
@@ -3213,7 +3221,32 @@
 					data: { reqId: reqId }
 				}, '*');
 			} catch (e) {
-				finish({ list: [] });
+				finish({ list: [], error: 'post_error' });
+			}
+		});
+	}
+
+	function fetchBackupPayload(id) {
+		if (!id) return Promise.resolve(null);
+		return new Promise(function (resolve) {
+			var reqId = ++batchReqSeq;
+			var done = false;
+			var finish = function (res) {
+				if (done) return;
+				done = true;
+				delete pendingBatchResolvers[reqId];
+				resolve((res && typeof res.payload === 'string') ? res.payload : null);
+			};
+			pendingBatchResolvers[reqId] = finish;
+			setTimeout(function () { finish(null); }, isBridgePresent() ? 5000 : 150);
+			try {
+				window.postMessage({
+					__cstppBridge: true,
+					type: 'request_backup_payload',
+					data: { reqId: reqId, id: id }
+				}, '*');
+			} catch (e) {
+				finish(null);
 			}
 		});
 	}
@@ -3243,41 +3276,47 @@
 	}
 
 	function restoreBackupSnapshot(snap) {
-		if (!snap || !snap.payload || typeof storage === 'undefined' || typeof storage.importAll !== 'function') {
+		if (!snap || typeof storage === 'undefined' || typeof storage.importAll !== 'function') {
 			return Promise.resolve(false);
 		}
-		try {
-			var raw = snap.compressed && typeof LZString !== 'undefined' && LZString.decompressFromUTF16
-				? LZString.decompressFromUTF16(snap.payload) : snap.payload;
-			var obj = JSON.parse(raw);
-			if (!obj || typeof obj !== 'object') return Promise.resolve(false);
-			var sessionsObj = (obj.v === 2 && obj.sessions && typeof obj.sessions === 'object') ? obj.sessions : obj;
-			var propsObj = (obj.v === 2 && obj.properties && typeof obj.properties === 'object') ? obj.properties : null;
-			if (propsObj) {
-				try {
-					if (typeof localStorage !== 'undefined') {
-						localStorage['properties'] = JSON.stringify(propsObj);
-					}
-					if (typeof kernel !== 'undefined' && typeof kernel.loadProp === 'function') {
-						kernel.loadProp();
-					} else if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
-						if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
-						if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
-						if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
-					}
-				} catch (e) {}
-			}
-			restoringBackupInProgress = true;
-			return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
-				restoringBackupInProgress = false;
-				return true;
-			}, function () {
-				restoringBackupInProgress = false;
+		var payloadPromise = (typeof snap.payload === 'string' && snap.payload)
+			? Promise.resolve(snap.payload)
+			: fetchBackupPayload(snap.id);
+		return payloadPromise.then(function (payloadStr) {
+			if (!payloadStr) return false;
+			try {
+				var raw = snap.compressed && typeof LZString !== 'undefined' && LZString.decompressFromUTF16
+					? LZString.decompressFromUTF16(payloadStr) : payloadStr;
+				var obj = JSON.parse(raw);
+				if (!obj || typeof obj !== 'object') return false;
+				var sessionsObj = (obj.v === 2 && obj.sessions && typeof obj.sessions === 'object') ? obj.sessions : obj;
+				var propsObj = (obj.v === 2 && obj.properties && typeof obj.properties === 'object') ? obj.properties : null;
+				if (propsObj) {
+					try {
+						if (typeof localStorage !== 'undefined') {
+							localStorage['properties'] = JSON.stringify(propsObj);
+						}
+						if (typeof kernel !== 'undefined' && typeof kernel.loadProp === 'function') {
+							kernel.loadProp();
+						} else if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+							if (propsObj.sessionN !== undefined) kernel.setProp('sessionN', propsObj.sessionN);
+							if (propsObj.sessionData !== undefined) kernel.setProp('sessionData', propsObj.sessionData);
+							if (propsObj.session !== undefined) kernel.setProp('session', propsObj.session);
+						}
+					} catch (e) {}
+				}
+				restoringBackupInProgress = true;
+				return Promise.resolve(storage.importAll(sessionsObj)).then(function () {
+					restoringBackupInProgress = false;
+					return true;
+				}, function () {
+					restoringBackupInProgress = false;
+					return false;
+				});
+			} catch (e) {
 				return false;
-			});
-		} catch (e) {
-			return Promise.resolve(false);
-		}
+			}
+		});
 	}
 
 	function openBackupsDialog() {
@@ -3304,7 +3343,16 @@
 			if (!snaps || !snaps.length) {
 				var emp = document.createElement('div');
 				emp.className = 'cstpp-backups-empty';
-				emp.textContent = L('No local backups yet.', 'Локальных бэкапов пока нет.', 'Aún no hay copias locales.', 'ローカルバックアップはまだありません。');
+				if (snaps && (snaps._error === 'context_invalidated' || snaps._error === 'timeout')) {
+					emp.textContent = L(
+						'Extension was updated — please reload csTimer (F5) to access local backups.',
+						'Расширение было обновлено — обновите страницу csTimer (F5) для доступа к локальным бэкапам.',
+						'La extensión se actualizó — recarga csTimer (F5) para acceder a las copias locales.',
+						'拡張機能が更新されました — ローカルバックアップを使うにはcsTimerを再読み込み (F5) してください。'
+					);
+				} else {
+					emp.textContent = L('No local backups yet.', 'Локальных бэкапов пока нет.', 'Aún no hay copias locales.', 'ローカルバックアップはまだありません。');
+				}
 				listDiv.appendChild(emp);
 				return;
 			}
@@ -3362,10 +3410,20 @@
 		btnNow.addEventListener('click', function () {
 			btnNow.disabled = true;
 			statusSp.textContent = L('Saving…', 'Сохранение…', 'Guardando…', '保存中…');
-			createBackupSnapshot('manual').then(function () {
+			createBackupSnapshot('manual').then(function (res) {
 				btnNow.disabled = false;
-				statusSp.textContent = L('✓ Saved', '✓ Сохранено', '✓ Guardado', '✓ 保存しました');
-				listBackupSnapshots().then(renderList);
+				if (res && res.ok) {
+					statusSp.textContent = L('✓ Saved', '✓ Сохранено', '✓ Guardado', '✓ 保存しました');
+					if (Array.isArray(res.list)) renderList(res.list);
+					else listBackupSnapshots().then(renderList);
+				} else if (res && (res.error === 'context_invalidated' || res.error === 'timeout')) {
+					statusSp.textContent = L('Reload page (F5) & retry', 'Обновите страницу (F5)', 'Recarga (F5) y reintenta', 'F5で再読み込みしてください');
+				} else {
+					statusSp.textContent = L('Save failed', 'Ошибка сохранения', 'Error al guardar', '保存に失敗しました');
+				}
+			}, function () {
+				btnNow.disabled = false;
+				statusSp.textContent = L('Save failed', 'Ошибка сохранения', 'Error al guardar', '保存に失敗しました');
 			});
 		});
 

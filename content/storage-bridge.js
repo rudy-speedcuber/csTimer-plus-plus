@@ -13,8 +13,26 @@
 	var INSP_ITEM_PREFIX = 'cstpp_i_';
 	var RECON_ITEM_PREFIX = 'cstpp_r_';
 	var BACKUPS_KEY = 'cstpp_backups_v1';
+	var BACKUP_PAYLOAD_PREFIX = 'cstpp_bk_';
 	var MAX_BACKUPS = 5;
 	var BATCH_CHUNK_SIZE = 40;
+
+	function stripBackupMeta(s) {
+		return {
+			id: s.id,
+			ts: s.ts,
+			reason: s.reason || 'auto',
+			solves: s.solves || 0,
+			sessions: s.sessions || 0,
+			compressed: !!s.compressed
+		};
+	}
+
+	function classifyBridgeErr(err) {
+		var msg = err ? String(err.message || err) : '';
+		if (/invalidated/i.test(msg)) return 'context_invalidated';
+		return msg || 'storage_error';
+	}
 
 	function setStorageInChunks(fullObj, onDone) {
 		var keys = Object.keys(fullObj);
@@ -64,46 +82,48 @@
 		if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
 			return;
 		}
-		chrome.storage.local.get(null, function (res) {
-			if (chrome.runtime && chrome.runtime.lastError) {
-				return;
-			}
-			res = res || {};
-			pushToPage('config_loaded', res[STORAGE_KEY] || res['cstimer_pro_cfg_v1'] || null);
+		try {
+			chrome.storage.local.get(null, function (res) {
+				if (chrome.runtime && chrome.runtime.lastError) {
+					return;
+				}
+				res = res || {};
+				pushToPage('config_loaded', res[STORAGE_KEY] || res['cstimer_pro_cfg_v1'] || null);
 
-			var mergedMap = {};
-			var legacy = res[GYRO_LOG_KEY] || res['cstimer_pro_gyro_solves_v1'];
-			if (legacy && legacy.map && typeof legacy.map === 'object') {
-				for (var lk in legacy.map) {
-					if (Object.prototype.hasOwnProperty.call(legacy.map, lk)) {
-						mergedMap[lk] = legacy.map[lk];
+				var mergedMap = {};
+				var legacy = res[GYRO_LOG_KEY] || res['cstimer_pro_gyro_solves_v1'];
+				if (legacy && legacy.map && typeof legacy.map === 'object') {
+					for (var lk in legacy.map) {
+						if (Object.prototype.hasOwnProperty.call(legacy.map, lk)) {
+							mergedMap[lk] = legacy.map[lk];
+						}
 					}
 				}
-			}
-			var inspMap = {};
-			var reconMap = {};
-			var LEGACY_GYRO_PFX = 'cstpro_g_';
-			var LEGACY_INSP_PFX = 'cstpro_i_';
-			for (var k in res) {
-				if (k.indexOf(LEGACY_GYRO_PFX) === 0 && res[k]) {
-					mergedMap[k.slice(LEGACY_GYRO_PFX.length)] = res[k];
-				} else if (k.indexOf(LEGACY_INSP_PFX) === 0 && typeof res[k] === 'number') {
-					inspMap[k.slice(LEGACY_INSP_PFX.length)] = res[k];
+				var inspMap = {};
+				var reconMap = {};
+				var LEGACY_GYRO_PFX = 'cstpro_g_';
+				var LEGACY_INSP_PFX = 'cstpro_i_';
+				for (var k in res) {
+					if (k.indexOf(LEGACY_GYRO_PFX) === 0 && res[k]) {
+						mergedMap[k.slice(LEGACY_GYRO_PFX.length)] = res[k];
+					} else if (k.indexOf(LEGACY_INSP_PFX) === 0 && typeof res[k] === 'number') {
+						inspMap[k.slice(LEGACY_INSP_PFX.length)] = res[k];
+					}
 				}
-			}
-			for (var k2 in res) {
-				if (k2.indexOf(GYRO_ITEM_PREFIX) === 0 && res[k2]) {
-					mergedMap[k2.slice(GYRO_ITEM_PREFIX.length)] = res[k2];
-				} else if (k2.indexOf(INSP_ITEM_PREFIX) === 0 && typeof res[k2] === 'number') {
-					inspMap[k2.slice(INSP_ITEM_PREFIX.length)] = res[k2];
-				} else if (k2.indexOf(RECON_ITEM_PREFIX) === 0 && res[k2]) {
-					reconMap[k2.slice(RECON_ITEM_PREFIX.length)] = res[k2];
+				for (var k2 in res) {
+					if (k2.indexOf(GYRO_ITEM_PREFIX) === 0 && res[k2]) {
+						mergedMap[k2.slice(GYRO_ITEM_PREFIX.length)] = res[k2];
+					} else if (k2.indexOf(INSP_ITEM_PREFIX) === 0 && typeof res[k2] === 'number') {
+						inspMap[k2.slice(INSP_ITEM_PREFIX.length)] = res[k2];
+					} else if (k2.indexOf(RECON_ITEM_PREFIX) === 0 && res[k2]) {
+						reconMap[k2.slice(RECON_ITEM_PREFIX.length)] = res[k2];
+					}
 				}
-			}
-			pushToPage('gyro_solves_loaded', { map: mergedMap });
-			pushToPage('insp_solves_loaded', { map: inspMap });
-			pushToPage('recon_edits_loaded', { map: reconMap });
-		});
+				pushToPage('gyro_solves_loaded', { map: mergedMap });
+				pushToPage('insp_solves_loaded', { map: inspMap });
+				pushToPage('recon_edits_loaded', { map: reconMap });
+			});
+		} catch (e) {}
 	}
 
 	var batQuerySeq = 0;
@@ -214,45 +234,148 @@
 			} else if (rReqId) {
 				pushToPage('recon_batch_saved', { reqId: rReqId, ok: true });
 			}
-		} else if (ev.data.type === 'save_backup_snapshot' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+		} else if (ev.data.type === 'save_backup_snapshot' && ev.data.data) {
 			var bReqId = ev.data.data.reqId || null;
 			var snap = ev.data.data.snapshot;
-			if (!snap || !snap.id) {
-				if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false });
+			if (!snap || !snap.id || typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+				if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false, error: 'unavailable' });
 				return;
 			}
-			chrome.storage.local.get(BACKUPS_KEY, function (res) {
-				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY].slice() : [];
-				list.unshift(snap);
-				if (list.length > MAX_BACKUPS) list.length = MAX_BACKUPS;
-				var o = {};
-				o[BACKUPS_KEY] = list;
-				try {
-					chrome.storage.local.set(o, function () {
-						var ok = !(chrome.runtime && chrome.runtime.lastError);
-						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: ok, count: list.length });
-					});
-				} catch (e) {
-					if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false });
-				}
-			});
-		} else if (ev.data.type === 'request_backups' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			try {
+				chrome.storage.local.get(BACKUPS_KEY, function (res) {
+					if (chrome.runtime && chrome.runtime.lastError) {
+						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false, error: classifyBridgeErr(chrome.runtime.lastError) });
+						return;
+					}
+					var rawList = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY] : [];
+					var metaList = [];
+					for (var mi = 0; mi < rawList.length; mi++) {
+						if (rawList[mi] && rawList[mi].id) metaList.push(rawList[mi]);
+					}
+					var newMeta = stripBackupMeta(snap);
+					metaList.unshift(newMeta);
+					var evictedKeys = [];
+					while (metaList.length > MAX_BACKUPS) {
+						var oldItem = metaList.pop();
+						if (oldItem && oldItem.id) evictedKeys.push(BACKUP_PAYLOAD_PREFIX + oldItem.id);
+					}
+					var writeObj = {};
+					if (typeof snap.payload === 'string') {
+						writeObj[BACKUP_PAYLOAD_PREFIX + snap.id] = snap.payload;
+					}
+					// Migrate any legacy inline payloads out of BACKUPS_KEY so listing stays tiny & instant
+					var cleanList = [];
+					for (var ci = 0; ci < metaList.length; ci++) {
+						var it = metaList[ci];
+						if (it && typeof it.payload === 'string') {
+							writeObj[BACKUP_PAYLOAD_PREFIX + it.id] = it.payload;
+						}
+						cleanList.push(stripBackupMeta(it));
+					}
+					writeObj[BACKUPS_KEY] = cleanList;
+					try {
+						chrome.storage.local.set(writeObj, function () {
+							var err = chrome.runtime && chrome.runtime.lastError;
+							if (!err && evictedKeys.length) {
+								try { chrome.storage.local.remove(evictedKeys, function () { void (chrome.runtime && chrome.runtime.lastError); }); } catch (eRm) {}
+							}
+							if (bReqId) {
+								pushToPage('backup_saved', {
+									reqId: bReqId,
+									ok: !err,
+									error: err ? classifyBridgeErr(err) : null,
+									count: cleanList.length,
+									list: cleanList
+								});
+							}
+						});
+					} catch (eSet) {
+						if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false, error: classifyBridgeErr(eSet) });
+					}
+				});
+			} catch (eGet) {
+				if (bReqId) pushToPage('backup_saved', { reqId: bReqId, ok: false, error: classifyBridgeErr(eGet) });
+			}
+		} else if (ev.data.type === 'request_backups' && ev.data.data) {
 			var lbReqId = ev.data.data.reqId || null;
-			chrome.storage.local.get(BACKUPS_KEY, function (res) {
-				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY] : [];
-				pushToPage('backups_loaded', { reqId: lbReqId, list: list });
-			});
-		} else if (ev.data.type === 'delete_backup_snapshot' && ev.data.data && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+			if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+				pushToPage('backups_loaded', { reqId: lbReqId, list: [], error: 'unavailable' });
+				return;
+			}
+			try {
+				chrome.storage.local.get(BACKUPS_KEY, function (res) {
+					if (chrome.runtime && chrome.runtime.lastError) {
+						pushToPage('backups_loaded', { reqId: lbReqId, list: [], error: classifyBridgeErr(chrome.runtime.lastError) });
+						return;
+					}
+					var raw = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY] : [];
+					var list = [];
+					for (var ri = 0; ri < raw.length; ri++) {
+						if (raw[ri] && raw[ri].id) list.push(stripBackupMeta(raw[ri]));
+					}
+					pushToPage('backups_loaded', { reqId: lbReqId, list: list });
+				});
+			} catch (eList) {
+				pushToPage('backups_loaded', { reqId: lbReqId, list: [], error: classifyBridgeErr(eList) });
+			}
+		} else if (ev.data.type === 'request_backup_payload' && ev.data.data) {
+			var pReqId = ev.data.data.reqId || null;
+			var pId = ev.data.data.id;
+			if (!pId || typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+				if (pReqId) pushToPage('backup_payload_loaded', { reqId: pReqId, id: pId || '', payload: null, ok: false });
+				return;
+			}
+			var pKey = BACKUP_PAYLOAD_PREFIX + pId;
+			try {
+				chrome.storage.local.get([pKey, BACKUPS_KEY], function (res) {
+					if (chrome.runtime && chrome.runtime.lastError) {
+						if (pReqId) pushToPage('backup_payload_loaded', { reqId: pReqId, id: pId, payload: null, ok: false, error: classifyBridgeErr(chrome.runtime.lastError) });
+						return;
+					}
+					var pl = (res && typeof res[pKey] === 'string') ? res[pKey] : null;
+					if (!pl && res && Array.isArray(res[BACKUPS_KEY])) {
+						for (var fi = 0; fi < res[BACKUPS_KEY].length; fi++) {
+							if (res[BACKUPS_KEY][fi] && res[BACKUPS_KEY][fi].id === pId && typeof res[BACKUPS_KEY][fi].payload === 'string') {
+								pl = res[BACKUPS_KEY][fi].payload;
+								break;
+							}
+						}
+					}
+					if (pReqId) pushToPage('backup_payload_loaded', { reqId: pReqId, id: pId, payload: pl, ok: !!pl });
+				});
+			} catch (ePl) {
+				if (pReqId) pushToPage('backup_payload_loaded', { reqId: pReqId, id: pId, payload: null, ok: false, error: classifyBridgeErr(ePl) });
+			}
+		} else if (ev.data.type === 'delete_backup_snapshot' && ev.data.data) {
 			var dReqId = ev.data.data.reqId || null;
 			var delId = ev.data.data.id;
-			chrome.storage.local.get(BACKUPS_KEY, function (res) {
-				var list = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY].filter(function (s) { return s && s.id !== delId; }) : [];
-				var o = {};
-				o[BACKUPS_KEY] = list;
-				chrome.storage.local.set(o, function () {
-					if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: list });
+			if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+				if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: [], error: 'unavailable' });
+				return;
+			}
+			try {
+				chrome.storage.local.get(BACKUPS_KEY, function (res) {
+					var rawD = (res && Array.isArray(res[BACKUPS_KEY])) ? res[BACKUPS_KEY] : [];
+					var list = [];
+					for (var di = 0; di < rawD.length; di++) {
+						if (rawD[di] && rawD[di].id && rawD[di].id !== delId) list.push(stripBackupMeta(rawD[di]));
+					}
+					var o = {};
+					o[BACKUPS_KEY] = list;
+					try {
+						chrome.storage.local.set(o, function () {
+							if (delId) {
+								try { chrome.storage.local.remove(BACKUP_PAYLOAD_PREFIX + delId, function () { void (chrome.runtime && chrome.runtime.lastError); }); } catch (eRm2) {}
+							}
+							if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: list });
+						});
+					} catch (eDelSet) {
+						if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: list, error: classifyBridgeErr(eDelSet) });
+					}
 				});
-			});
+			} catch (eDel) {
+				if (dReqId) pushToPage('backups_loaded', { reqId: dReqId, list: [], error: classifyBridgeErr(eDel) });
+			}
 		}
 	});
 

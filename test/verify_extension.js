@@ -5359,6 +5359,95 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		process.exitCode = 1;
 	}
 
+	// 79. Backup bridge split metadata/payload storage (cstpp_bk_<id>), instant list return, payload fetch & context-invalidated guard
+	try {
+		const memStore79 = {};
+		const bridgeListeners79 = [];
+		const bridgeReplies79 = [];
+		let throwInvalidated79 = false;
+		const bSb79 = {
+			document: { documentElement: { setAttribute: () => {} } },
+			chrome: {
+				runtime: { lastError: null, sendMessage: () => {}, onMessage: { addListener: () => {} } },
+				storage: {
+					local: {
+						get: (keys, cb) => {
+							if (throwInvalidated79) throw new Error('Extension context invalidated.');
+							const out = {};
+							const list = Array.isArray(keys) ? keys : [keys];
+							for (const k of list) if (k in memStore79) out[k] = memStore79[k];
+							cb(out);
+						},
+						set: (obj, cb) => {
+							if (throwInvalidated79) throw new Error('Extension context invalidated.');
+							Object.assign(memStore79, obj);
+							if (cb) cb();
+						},
+						remove: (keys, cb) => {
+							const list = Array.isArray(keys) ? keys : [keys];
+							for (const k of list) delete memStore79[k];
+							if (cb) cb();
+						}
+					}
+				}
+			},
+			setTimeout, clearTimeout, console, Object, Array, JSON, Math, Date, String, Number
+		};
+		vm.createContext(bSb79);
+		vm.runInContext('var window = this;', bSb79);
+		const bWin79 = vm.runInContext('window', bSb79);
+		bWin79.addEventListener = (ev, fn) => { if (ev === 'message') bridgeListeners79.push(fn); };
+		bWin79.postMessage = (msg) => {
+			if (msg && msg.__cstppBridge && /^(?:backup_saved|backups_loaded|backup_payload_loaded)$/.test(msg.type)) {
+				bridgeReplies79.push(msg);
+			}
+			for (const fn of bridgeListeners79) fn({ source: bWin79, data: msg });
+		};
+		vm.runInContext(fs.readFileSync(path.join(EXT_DIR, 'content/storage-bridge.js'), 'utf8'), bSb79);
+
+		// A) Save snapshot -> metadata stored in cstpp_backups_v1 (NO payload!), payload stored in cstpp_bk_<id>, backup_saved includes list
+		bWin79.postMessage({
+			__cstppBridge: true,
+			type: 'save_backup_snapshot',
+			data: { reqId: 101, snapshot: { id: 'bk_t1', ts: 1700000001, reason: 'manual', solves: 5700, sessions: 12, compressed: false, payload: '{"v":2,"sessions":{"session1":[]}}' } }
+		});
+		const savedMsg79 = bridgeReplies79.find(m => m.type === 'backup_saved' && m.data.reqId === 101);
+		assert(savedMsg79 && savedMsg79.data.ok === true && Array.isArray(savedMsg79.data.list) && savedMsg79.data.list.length === 1, 'backup_saved returns ok=true + updated metadata list');
+		assert.strictEqual(savedMsg79.data.list[0].payload, undefined, 'Metadata list excludes heavy payload');
+		assert.strictEqual(memStore79['cstpp_bk_bk_t1'], '{"v":2,"sessions":{"session1":[]}}', 'Payload stored under dedicated cstpp_bk_<id> key');
+
+		// B) request_backup_payload fetches payload cleanly
+		bWin79.postMessage({ __cstppBridge: true, type: 'request_backup_payload', data: { reqId: 102, id: 'bk_t1' } });
+		const plMsg79 = bridgeReplies79.find(m => m.type === 'backup_payload_loaded' && m.data.reqId === 102);
+		assert(plMsg79 && plMsg79.data.ok === true && plMsg79.data.payload === '{"v":2,"sessions":{"session1":[]}}', 'request_backup_payload retrieves split payload');
+
+		// C) delete_backup_snapshot removes both metadata and cstpp_bk_<id>
+		bWin79.postMessage({ __cstppBridge: true, type: 'delete_backup_snapshot', data: { reqId: 103, id: 'bk_t1' } });
+		assert.strictEqual(memStore79['cstpp_bk_bk_t1'], undefined, 'Deleted backup payload key cleaned up');
+		assert.strictEqual(memStore79['cstpp_backups_v1'].length, 0, 'Deleted backup removed from metadata list');
+
+		// D) Extension context invalidated -> never throws uncaught, replies ok=false + error='context_invalidated'
+		throwInvalidated79 = true;
+		bWin79.postMessage({
+			__cstppBridge: true,
+			type: 'save_backup_snapshot',
+			data: { reqId: 104, snapshot: { id: 'bk_t2', ts: 1700000002, reason: 'manual', solves: 10, sessions: 1, compressed: false, payload: '{}' } }
+		});
+		const invMsg79 = bridgeReplies79.find(m => m.type === 'backup_saved' && m.data.reqId === 104);
+		assert(invMsg79 && invMsg79.data.ok === false && invMsg79.data.error === 'context_invalidated', 'Invalidated context returns clean context_invalidated error');
+
+		bWin79.postMessage({ __cstppBridge: true, type: 'request_backups', data: { reqId: 105 } });
+		const invList79 = bridgeReplies79.find(m => m.type === 'backups_loaded' && m.data.reqId === 105);
+		assert(invList79 && invList79.data.error === 'context_invalidated', 'request_backups reports context_invalidated error');
+
+		passed++;
+		console.log('  [PASS] Backup bridge split metadata/payload storage (cstpp_bk_<id>), instant list, cleanup & context_invalidated guard');
+	} catch (err) {
+		console.error('  [FAIL] Backup bridge split storage & error handling test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
 	console.log(`\nSummary: ${passed} tests passed.`);
 	if (process.exitCode) process.exit(process.exitCode);
 })();

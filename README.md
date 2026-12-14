@@ -5,7 +5,7 @@ Everything runs locally in your browser — no external servers, no telemetry, n
 Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 <p align="center">
-  <img src="docs/autorecon-preview.gif" alt="csTimer++ 3D Auto-Reconstruction Preview" width="720" />
+  <img src="docs/autorecon-preview.gif?raw=true" alt="csTimer++ 3D Auto-Reconstruction Preview" width="720" />
 </p>
 
 ---

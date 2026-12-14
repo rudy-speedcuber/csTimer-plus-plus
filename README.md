@@ -12,7 +12,7 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 ## Download & Install
 
-**[Download latest release (`csTimer++-v1.4.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+**[Download latest release (`csTimer++-v1.4.1.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).

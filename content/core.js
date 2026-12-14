@@ -3619,7 +3619,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.4.0',
+		version: '1.4.1',
 		backups: {
 			create: createBackupSnapshot,
 			list: listBackupSnapshots,

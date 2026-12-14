@@ -3890,7 +3890,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.4.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.4.1', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3905,7 +3905,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.4.0', 'Popup displays version v1.4.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.4.1', 'Popup displays version v1.4.1');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4613,7 +4613,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		// 1) Copy Text (Discord/Telegram) formatted reconstruction with CubeDB + Ao1K URLs
 		const rec68 = pp68.recons.reconstructSolve("R U R' U'", "U@0 R@100 U'@200 R'@300", 350, null, 'cfop');
 		const shareTxt = pp68.recons.formatReconShareText(rec68, false, '0.35');
-		assert(shareTxt.includes('**0.35**') && shareTxt.includes('STM') && shareTxt.includes('Recog') && shareTxt.includes('CubeDB:') && shareTxt.includes('Ao1K:'), 'formatReconShareText builds formatted Discord/TG text with CubeDB & Ao1K');
+		assert(shareTxt.startsWith("    R U R' U'\n\n\n    ") && shareTxt.includes('STM  / 0.35sec =') && shareTxt.includes('TPS') && shareTxt.includes('[view at CubeDB.net](') && shareTxt.includes('[view at Ao1K.com]('), 'formatReconShareText matches clean CubeDB/Reddit/Discord format: ' + shareTxt);
 
 		// 3) GoCube gyro (0x2a .. msgType 3 ASCII x#y#z#w + checksum) & battery + Giiker registration
 		assert(env68.regModels['GoCube'] && env68.regModels['Rubiks'] && env68.regModels['Gi'], 'GoCube, Rubiks & Giiker registered');

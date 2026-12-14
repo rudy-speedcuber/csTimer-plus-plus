@@ -4432,51 +4432,36 @@
 	function formatReconShareText(rec, locHint, timeText) {
 		if (!rec) return '';
 		var lines = [];
-		var reTot = computeTimelineRecogExecTotals(rec);
-		var badge = formatMethodBadge(rec);
 		var tStr = timeText || fmtSec(rec.totalMs);
-		var fluStr = rec.totalMs > 0 ? (Math.round(rec.totalFluency) + '%') : '-';
-		lines.push(
-			'**' + tStr + '** (' + badge +
-			' · ' + rec.totalStm + ' STM / ' + rec.totalEtm + ' ETM' +
-			' · ' + rec.tps.toFixed(2) + ' TPS' +
-			' · Fluency ' + fluStr +
-			' · ' + L('Recog ', 'Реког ', 'Recog ', '判断 ', locHint) + fmtSec(reTot.recogMs) + 's / ' +
-			L('Exec ', 'Экзек ', 'Ejec ', '実行 ', locHint) + fmtSec(reTot.execMs) + 's)'
-		);
+		var tpsStr = (typeof rec.tps === 'number' && isFinite(rec.tps)) ? rec.tps.toFixed(2) : '0.00';
 		if (rec.scramble) {
-			lines.push(L('Scramble: ', 'Скрамбл: ', 'Mezcla: ', 'スクランブル: ', locHint) + rec.scramble);
+			lines.push('    ' + rec.scramble);
+			lines.push('');
+			lines.push('');
 		}
-		lines.push('');
-		lines.push('```');
 		var steps = rec.steps || [];
 		for (var i = 0; i < steps.length; i++) {
 			var st = steps[i];
 			if (!st) continue;
 			var mvStr = (st.moves || []).map(function (m) { return m.move.str; }).join(' ');
 			if (st.isInspection) {
-				lines.push((mvStr ? (mvStr + ' ') : '') + '// inspection');
+				lines.push('    ' + (mvStr ? (mvStr + ' ') : '') + '// inspection');
 			} else if (!mvStr) {
-				lines.push('// ' + st.label);
+				lines.push('    // ' + st.label);
 			} else {
-				var dur = Math.max(0, st.endMs - st.startMs);
-				var sTps = dur > 0 ? (st.stm / (dur / 1000)).toFixed(2) : '0.00';
-				lines.push(mvStr + ' // ' + st.label + ' (' + st.stm + ' STM · ' + fmtSec(dur) + 's · ' + sTps + ' TPS)');
+				lines.push('    ' + mvStr + ' // ' + st.label);
 			}
 		}
-		lines.push('```');
-		var adv = rec.activeAdvisor || rec.optAdvisor || rec.optCross;
-		if (adv) {
-			lines.push(formatAdvisorText(adv, rec, locHint));
-		}
-		if (rec.extraMoves) {
-			lines.push(formatExtraMovesText(rec.extraMoves, locHint));
-		}
-		if (rec.cubeDbUrl) {
-			lines.push('CubeDB: ' + rec.cubeDbUrl);
-		}
-		if (rec.ao1kUrl) {
-			lines.push('Ao1K: ' + rec.ao1kUrl);
+		lines.push('');
+		lines.push('');
+		lines.push('    ' + rec.totalStm + 'STM  / ' + tStr + 'sec =' + tpsStr + 'TPS');
+		var links = [];
+		if (rec.cubeDbUrl) links.push('[view at CubeDB.net](' + rec.cubeDbUrl + ')');
+		if (rec.ao1kUrl) links.push('[view at Ao1K.com](' + rec.ao1kUrl + ')');
+		if (links.length) {
+			lines.push('');
+			lines.push('');
+			lines.push(links.join(' | '));
 		}
 		return lines.join('\n');
 	}

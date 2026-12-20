@@ -1387,6 +1387,7 @@
 		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
+		'cstppInspAudio', 'cstppInspWarnTimes', 'cstppCubeHealthBtn',
 		'cstppAutoBackup',
 		'giiGyroMode', 'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs',
 		'giiScrSound', 'giiGyroReset', 'giiStateReset', 'giiGyroDriftComp', 'giiIncInsp', 'vrcMP'
@@ -3945,7 +3946,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.5.0',
+		version: '1.6.0',
 		ergonomics: {
 			scoreMoveSequence: scoreMoveSequence,
 			collapseMoveRotations: collapseMoveRotations,

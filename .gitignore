@@ -1,6 +1,8 @@
 # Local agent memory / private notes
 AGENTS.md
 GEMINI.md
+HANDOFF.md
+insp-voice-clips/
 
 # Private signing keys & secrets (NEVER commit!)
 *.pem

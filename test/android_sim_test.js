@@ -34,7 +34,10 @@ const EXT_INJECT = [
 	'<script src="/ext/content/multiphase-splits.js"></script>',
 	'<script src="/ext/content/cross-practice.js"></script>',
 	'<script src="/ext/content/vcube-keybinds.js"></script>',
+	'<script src="/ext/content/insp-voice-clips.js"></script>',
 	'<script src="/ext/content/plus-features.js"></script>',
+	'<script src="/ext/content/trash-undo.js"></script>',
+	'<script src="/ext/content/cube-health.js"></script>',
 	'<script src="/ext/content/alg-stats.js"></script>'
 ].join('\n');
 
@@ -47,7 +50,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.5.0',
+	version: '1.6.0',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -272,7 +275,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.5.0') throw new Error('Expected version 1.5.0, got ' + info.version);
+			if (info.version !== '1.6.0') throw new Error('Expected version 1.6.0, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -624,7 +627,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				const extHelpKeys = [
 					'cstppMethod', 'cstppInsTime', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 					'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts', 'cstppBldSilent',
-					'cstppRecAlerts', 'cstppRecSound', 'cstppAutoBackup',
+					'cstppRecAlerts', 'cstppRecSound', 'cstppInspAudio', 'cstppInspWarnTimes', 'cstppCubeHealthBtn', 'cstppAutoBackup',
 					'cstppBackupsBtn', 'cstppToolsManage', 'giiGyroMode', 'giiGyroDriftComp',
 					'giiIncInsp', 'giiGyroReset', 'giiStateReset', 'giiStackmatSim', 'giiStackmatPlus2',
 					'giiStackmatStartMs', 'giiStackmatStopMs', 'giiScrSound', 'cstppVcubeKeybinds'
@@ -672,13 +675,109 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 					smHiddenWhenNever && smShownWhenAlways &&
 					incInspInput
 				);
+				const warnInpEl = document.querySelector('table.opttable [name="cstppInspWarnTimesInput"]');
+				const hasNewFeatureControls = !!(
+					document.querySelector('table.opttable input[name="cstppInspAudio"]') &&
+					document.querySelector('table.opttable [name="cstppInspWarnTimes"]') &&
+					warnInpEl &&
+					warnInpEl.getAttribute('inputmode') !== 'numeric' &&
+					document.querySelector('table.opttable .cstpp-health-opt-row .opthelp[data="cstppCubeHealthBtn"]')
+				);
+				const healthBtnEl = document.querySelector('table.opttable .cstpp-health-opt-btn');
+				let healthOpened = false;
+				let healthOverflow = false;
+				if (healthBtnEl) {
+					kernel.hideDialog && kernel.hideDialog();
+					healthBtnEl.click();
+					const hd = document.querySelector('.dialogcstpp_cube_health');
+					healthOpened = !!hd;
+					if (hd) {
+						const body = hd.querySelector('.cstpp-health-body');
+						healthOverflow = document.documentElement.scrollWidth > window.innerWidth + 1 ||
+							(body ? body.scrollWidth > body.clientWidth + 2 : false);
+					}
+				}
+				const trashLink = document.querySelector('#stats .cstpp-trash-link');
+				const hasTrashLink = !!trashLink;
+				let trashOpened = false;
+				let trashOverflow = false;
+				if (trashLink) {
+					kernel.hideDialog && kernel.hideDialog();
+					trashLink.click();
+					const td = document.querySelector('.dialogcstpp_trash');
+					trashOpened = !!td;
+					if (td) {
+						const list = td.querySelector('.cstpp-trash-list');
+						trashOverflow = document.documentElement.scrollWidth > window.innerWidth + 1 ||
+							(list ? list.scrollWidth > list.clientWidth + 2 : false);
+					}
+				}
 				kernel.hideDialog && kernel.hideDialog();
 				return {
 					optHelpCount: optHelpFound.length, optHelpMissing, smExpanded, vcExpanded,
-					hasStackmatCb, gyroVals, vrcMpVals, methodVals, hasNewControls, incInspRowTxt
+					hasStackmatCb, gyroVals, vrcMpVals, methodVals, hasNewControls, incInspRowTxt,
+					hasNewFeatureControls, healthOpened, healthOverflow, hasTrashLink, trashOpened, trashOverflow
 				};
 			})()`);
-			console.log('         Stats STM/Insp + [?] Options:', JSON.stringify(Object.assign({}, res, optChk)));
+			const liveNewChk = await cdp.eval(`(async () => {
+				const pp = window.__CSTIMER_PP__;
+				// 1) Live Trash capture + UI Restore in real IndexedDB
+				const origRows = await storage.get(1);
+				pp.trash.clear();
+				pp.trash.seedMirror(1, origRows);
+				let trashRestoredOk = false;
+				let trashRowOverflow = false;
+				if (origRows.length >= 2) {
+					await storage.set(1, origRows.slice(1), 0);
+					const linkTxtAfterDel = (document.querySelector('#stats .cstpp-trash-link') || {}).textContent || '';
+					pp.trash.openDialog();
+					const td = document.querySelector('.dialogcstpp_trash');
+					const restBtn = td && td.querySelector('.cstpp-trash-row button');
+					if (td) {
+						const list = td.querySelector('.cstpp-trash-list');
+						trashRowOverflow = document.documentElement.scrollWidth > window.innerWidth + 1 ||
+							(list ? list.scrollWidth > list.clientWidth + 2 : false);
+					}
+					if (restBtn) restBtn.click();
+					await new Promise((r) => setTimeout(r, 120));
+					const afterRows = await storage.get(1);
+					trashRestoredOk = /\(1\)/.test(linkTxtAfterDel) && afterRows.length === origRows.length &&
+						afterRows[0][0][1] === origRows[0][0][1] && pp.trash.count() === 0;
+					kernel.hideDialog && kernel.hideDialog();
+				}
+				// 2) Live Inspection Audio Coach (5 10 15) on real Chromium Audio
+				const prevInspAudio = kernel.getProp('cstppInspAudio', false);
+				const prevInspWarn = kernel.getProp('cstppInspWarnTimes', '8 12');
+				kernel.setProp('cstppInspAudio', true);
+				kernel.setProp('cstppInspWarnTimes', '5 10 15');
+				pp.plus.clearInspCoachLog();
+				kernel.pushSignal('timerStatus', -3);
+				pp.plus.setInspCoachElapsedOverride(5000); pp.plus.tickInspCoach();
+				pp.plus.setInspCoachElapsedOverride(10000); pp.plus.tickInspCoach();
+				pp.plus.setInspCoachElapsedOverride(15000); pp.plus.tickInspCoach();
+				const coachLog = pp.plus.getInspCoachLog();
+				kernel.pushSignal('timerStatus', -1);
+				const coachOk = coachLog.length === 3 &&
+					coachLog.map((x) => x.sec).join(',') === '5,10,15' &&
+					coachLog.every((x) => x.type === 'voice') &&
+					!pp.plus.isInspCoachActive();
+				kernel.setProp('cstppInspAudio', prevInspAudio);
+				kernel.setProp('cstppInspWarnTimes', prevInspWarn);
+				// 3) Live Cube Health rolling prevMoves + dialog Reset
+				pp.cubeHealth.reset();
+				pp.cubeHealth.recordPacket('GAN12*', '333', ['R '], Date.now());
+				pp.cubeHealth.recordPacket('GAN12*', '333', ['U ', 'R '], Date.now() + 20);
+				const hSnapBefore = pp.cubeHealth.getSnapshot();
+				pp.cubeHealth.openDialog();
+				const resetBtn = document.querySelectorAll('.dialogcstpp_cube_health .cstpp-health-bar button')[1];
+				if (resetBtn) resetBtn.click();
+				const hSnapAfter = pp.cubeHealth.getSnapshot();
+				kernel.hideDialog && kernel.hideDialog();
+				const healthLiveOk = hSnapBefore.packets === 2 && hSnapBefore.moves === 2 &&
+					hSnapAfter.packets === 0 && hSnapAfter.moves === 0;
+				return { trashRestoredOk, trashRowOverflow, coachOk, healthLiveOk };
+			})()`);
+			console.log('         Stats STM/Insp + [?] Options:', JSON.stringify(Object.assign({}, res, optChk, liveNewChk)));
 			if (res.stmLabel !== 'STM' || res.tpsLabel !== 'TPS' || res.fluLabel !== 'Fluency %' ||
 				!res.inspLabel || res.hasHtm || res.hasLfmc || res.hasCfopItEt) {
 				throw new Error('Dropdown mismatch (STM/TPS/Fluency %/inspection time/no HTM/no Linear FMC/no CFOP insp-exec): ' + JSON.stringify(res));
@@ -689,7 +788,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (res.insp0 !== 7350 || res.insp1 !== -1) {
 				throw new Error('Inspection time stat mismatch (expected 7350 & -1): ' + JSON.stringify(res));
 			}
-			if (optChk.optHelpCount !== 27 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
+			if (!optChk.hasNewFeatureControls || !optChk.healthOpened || optChk.healthOverflow || !optChk.hasTrashLink || !optChk.trashOpened || optChk.trashOverflow ||
+				!liveNewChk.trashRestoredOk || liveNewChk.trashRowOverflow || !liveNewChk.coachOk || !liveNewChk.healthLiveOk) {
+				throw new Error('New v1.6.0 controls / live E2E / overflow check failed: ' + JSON.stringify(Object.assign({}, optChk, liveNewChk)));
+			}
+			if (optChk.optHelpCount !== 30 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
 				optChk.gyroVals.join(',') !== 'on,off' || !optChk.vrcMpVals.includes('beginner') ||
 				optChk.vrcMpVals.includes('cf4op') || optChk.vrcMpVals.includes('cf4o2p2') ||
 				!optChk.methodVals.includes('beginner') || !optChk.hasNewControls ||
@@ -1009,7 +1112,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.5.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.6.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}

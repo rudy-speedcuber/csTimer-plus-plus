@@ -164,6 +164,188 @@
 		activeAudioEls.length = 0;
 	}
 
+	// --- Feature 5B: Inspection Audio Coach (offline voice clips + custom warning times) ---
+	var inspCoachInterval = null;
+	var inspCoachStartWall = 0;
+	var inspCoachWarnSecs = [];
+	var inspCoachFired = {};
+	var inspCoachActive = false;
+	var inspCoachEls = [];
+	var inspCoachLog = [];
+	var inspCoachElapsedOverride = null;
+
+	function parseInspWarnTimes(raw) {
+		if (Array.isArray(raw)) raw = raw.join(' ');
+		var parts = String(raw === undefined || raw === null ? '' : raw).replace(/[,;]+/g, ' ').split(/\s+/);
+		var out = [];
+		for (var i = 0; i < parts.length; i++) {
+			var tok = parts[i];
+			if (!/^\d+$/.test(tok)) continue;
+			var n = parseInt(tok, 10);
+			if (!isFinite(n) || n < 1 || n > 600) continue;
+			if (out.indexOf(n) === -1) out.push(n);
+		}
+		out.sort(function (a, b) { return a - b; });
+		return out.length ? out : [8, 12];
+	}
+
+	function normalizeInspWarnTimes(raw) {
+		return parseInspWarnTimes(raw).join(' ');
+	}
+
+	function isInspCoachMuted() {
+		if (typeof kernel === 'undefined' || !kernel.getProp) return false;
+		return !!(kernel.getProp('cstppBldSilent', true) && isBldActive());
+	}
+
+	function stopInspCoachEls() {
+		for (var i = inspCoachEls.length - 1; i >= 0; i--) {
+			try {
+				if (inspCoachEls[i].pause) inspCoachEls[i].pause();
+				inspCoachEls[i].currentTime = 0;
+			} catch (e) {}
+		}
+		inspCoachEls.length = 0;
+	}
+
+	function playInspCoachSecond(sec) {
+		var clipMap = (typeof window !== 'undefined' && window.__CSTPP_INSP_VOICE__) ? window.__CSTPP_INSP_VOICE__ : null;
+		var clip = (sec <= 30 && clipMap) ? clipMap[sec] : null;
+		var playedType = 'beep';
+		if (clip && typeof window.Audio === 'function') {
+			try {
+				stopInspCoachEls();
+				var el = new window.Audio(clip);
+				el._cstppInspCoach = true;
+				try { el.volume = getAudioVolume(); } catch (eVol) {}
+				if (typeof el.addEventListener === 'function') {
+					var cleanup = function () {
+						var idx = inspCoachEls.indexOf(el);
+						if (idx !== -1) inspCoachEls.splice(idx, 1);
+					};
+					el.addEventListener('ended', cleanup, { once: true });
+					el.addEventListener('error', cleanup, { once: true });
+				}
+				inspCoachEls.push(el);
+				var p = el.play();
+				if (p && typeof p.catch === 'function') p.catch(function () {});
+				playedType = 'voice';
+			} catch (ePlay) {
+				playedType = 'beep';
+				playNotes([[880, 0, 0.14, 'triangle']]);
+			}
+		} else {
+			// Fallback for >30s warning times (no offline clip) or missing Audio
+			playNotes([[880, 0, 0.14, 'triangle'], [880, 0.2, 0.14, 'triangle']]);
+		}
+		var elMs = inspCoachElapsedOverride !== null ? inspCoachElapsedOverride : Date.now() - inspCoachStartWall;
+		inspCoachLog.push({ sec: sec, elapsedMs: elMs, type: playedType, ts: Date.now() });
+		if (inspCoachLog.length > 100) inspCoachLog.splice(0, inspCoachLog.length - 100);
+	}
+
+	function inspCoachTick() {
+		if (!inspCoachActive) return;
+		if (typeof kernel !== 'undefined' && kernel.getProp && !kernel.getProp('cstppInspAudio', false)) {
+			stopInspCoach();
+			return;
+		}
+		var elapsedMs;
+		if (inspCoachElapsedOverride !== null) {
+			elapsedMs = inspCoachElapsedOverride;
+		} else {
+			elapsedMs = (CSTPP.getRealInspectionElapsedMs && typeof CSTPP.getRealInspectionElapsedMs === 'function')
+				? CSTPP.getRealInspectionElapsedMs()
+				: -1;
+			if (elapsedMs < 0) elapsedMs = Date.now() - inspCoachStartWall;
+		}
+		if (!isFinite(elapsedMs) || elapsedMs < 0) return;
+		for (var i = 0; i < inspCoachWarnSecs.length; i++) {
+			var sec = inspCoachWarnSecs[i];
+			if (elapsedMs >= sec * 1000 && !inspCoachFired[sec]) {
+				inspCoachFired[sec] = true;
+				playInspCoachSecond(sec);
+			}
+		}
+		if (elapsedMs > 660000) stopInspCoach();
+	}
+
+	function startInspCoach() {
+		if (typeof kernel === 'undefined' || !kernel.getProp) return;
+		if (!kernel.getProp('cstppInspAudio', false)) return;
+		if (isInspCoachMuted()) return;
+		if (inspCoachInterval) {
+			clearInterval(inspCoachInterval);
+			inspCoachInterval = null;
+		}
+		inspCoachWarnSecs = parseInspWarnTimes(kernel.getProp('cstppInspWarnTimes', '8 12'));
+		inspCoachFired = {};
+		inspCoachStartWall = Date.now();
+		inspCoachElapsedOverride = null;
+		inspCoachActive = true;
+		inspCoachInterval = setInterval(inspCoachTick, 50);
+	}
+
+	function stopInspCoach() {
+		if (inspCoachInterval) {
+			clearInterval(inspCoachInterval);
+			inspCoachInterval = null;
+		}
+		inspCoachActive = false;
+		inspCoachStartWall = 0;
+		inspCoachElapsedOverride = null;
+		inspCoachFired = {};
+		stopInspCoachEls();
+	}
+
+	function getInspWarnTimesInputValue() {
+		var raw = (typeof kernel !== 'undefined' && kernel.getProp) ? kernel.getProp('cstppInspWarnTimes', '8 12') : '8 12';
+		return normalizeInspWarnTimes(raw);
+	}
+
+	function applyInspWarnTimesInput(input) {
+		if (!input) return;
+		var norm = normalizeInspWarnTimes(input.value);
+		if (input.value !== norm) input.value = norm;
+		if (typeof kernel !== 'undefined' && typeof kernel.setProp === 'function') {
+			if (String(kernel.getProp('cstppInspWarnTimes', '')) !== norm) {
+				kernel.setProp('cstppInspWarnTimes', norm);
+			}
+		}
+	}
+
+	function injectInspWarnTimesInput() {
+		var optTable = document.querySelector && document.querySelector('table.opttable');
+		if (!optTable || !optTable.querySelector) return;
+		var hidden = optTable.querySelector('[name="cstppInspWarnTimes"]');
+		if (!hidden || !hidden.parentNode) return;
+		var existing = hidden.parentNode.querySelector && hidden.parentNode.querySelector('[name="cstppInspWarnTimesInput"]');
+		if (existing) {
+			var curVal = getInspWarnTimesInputValue();
+			if (existing.value !== curVal) existing.value = curVal;
+			return;
+		}
+		try { hidden.style.display = 'none'; } catch (e) {}
+		var inp = document.createElement('input');
+		inp.type = 'text';
+		inp.name = 'cstppInspWarnTimesInput';
+		inp.className = 'cstpp-insp-warn-input';
+		inp.setAttribute('type', 'text');
+		inp.setAttribute('name', 'cstppInspWarnTimesInput');
+		inp.setAttribute('inputmode', 'text');
+		inp.setAttribute('autocomplete', 'off');
+		inp.setAttribute('placeholder', '8 12');
+		inp.setAttribute('aria-label', L('Inspection warning times in seconds (space separated)', 'Секунды голосовых предупреждений (через пробел)', 'Segundos de aviso de inspección (separados por espacios)', 'インスペクション警告の秒数（スペース区切り）'));
+		inp.value = getInspWarnTimesInputValue();
+		inp.title = L('Seconds from inspection start, e.g. 5 10 15 (default 8 12)', 'Секунды от начала инспекции, напр. 5 10 15 (по умолчанию 8 12)', 'Segundos desde el inicio de la inspección, p. ej. 5 10 15 (por defecto 8 12)', 'インスペクション開始からの秒数（例: 5 10 15、既定 8 12）');
+		var apply = function () { applyInspWarnTimesInput(inp); };
+		inp.addEventListener('change', apply);
+		inp.addEventListener('blur', apply);
+		inp.addEventListener('keydown', function (e) {
+			if (e && (e.key === 'Enter' || e.keyCode === 13)) apply();
+		});
+		hidden.parentNode.insertBefore(inp, hidden.nextSibling);
+	}
+
 	// --- Feature 5A: Silent BLD Mode + Esc Voice Skip ---
 	function installVoiceControls() {
 		if (typeof HTMLAudioElement !== 'undefined' && HTMLAudioElement.prototype && typeof HTMLAudioElement.prototype.play === 'function') {
@@ -171,11 +353,15 @@
 			HTMLAudioElement.prototype.play = function () {
 				var src = String(this.src || '');
 				var isDataAudio = src.indexOf('data:audio/') === 0;
-				if (isDataAudio && kernel.getProp && kernel.getProp('cstppBldSilent', true) && isBldActive()) {
+				var isCoachClip = !!this._cstppInspCoach;
+				if (isDataAudio && !isCoachClip && kernel.getProp && kernel.getProp('cstppInspAudio', false)) {
+					return Promise.resolve();
+				}
+				if (isDataAudio && !isCoachClip && kernel.getProp && kernel.getProp('cstppBldSilent', true) && isBldActive()) {
 					return Promise.resolve();
 				}
 				// Suppress premature frame-1 inspection voice callout when custom inspection duration <= 12s
-				if (isDataAudio && CSTPP.getCustomInspectionSec && CSTPP.getCustomInspectionSec() <= 12 &&
+				if (isDataAudio && !isCoachClip && CSTPP.getCustomInspectionSec && CSTPP.getCustomInspectionSec() <= 12 &&
 					CSTPP.getRealInspectionElapsedMs) {
 					var inspEl = CSTPP.getRealInspectionElapsedMs();
 					if (inspEl >= 0 && inspEl < 350) {
@@ -205,6 +391,7 @@
 
 		document.addEventListener('keydown', function (e) {
 			if (e && e.code === 'Escape') {
+				stopInspCoach();
 				stopAllVoicePlayback();
 			}
 		}, true);
@@ -622,6 +809,26 @@
 						'記録更新時の音声フィードバックを選択します（無音、短いチャイム、または音声読み上げ）。'
 					)
 				);
+				CSTPP.registerOptionHelp(
+					'cstppInspAudio',
+					L('Inspection audio coach', 'Голосовой тренер инспекции', 'Entrenador de voz de inspección', 'インスペクション音声コーチ'),
+					L(
+						'Counts down inspection aloud at custom warning times using offline voice clips (1–30 s) or beeps. Built-in csTimer inspection voice callouts are replaced.',
+						'Озвучивает инспекцию на заданных секундах офлайн-голосовыми клипами (1–30 с) или сигналами. Встроенные голосовые предупреждения csTimer заменяются.',
+						'Anuncia la inspección en los segundos configurados con clips de voz sin conexión (1–30 s) o tonos. Sustituye los avisos de voz integrados de csTimer.',
+						'指定した秒数でインスペクションをオフライン音声クリップ（1〜30秒）またはビープ音で通知します。csTimer標準の音声通知は置き換えられます。'
+					)
+				);
+				CSTPP.registerOptionHelp(
+					'cstppInspWarnTimes',
+					L('Inspection warning times (sec)', 'Секунды предупреждений инспекции', 'Segundos de aviso de inspección', 'インスペクション警告の秒数'),
+					L(
+						'Space-separated seconds elapsed from the start of inspection when the audio coach speaks, e.g. "5 10 15" (default "8 12"). Values 1–30 use voice clips; 31+ use beeps.',
+						'Секунды от начала инспекции через пробел, когда звучит голосовое предупреждение, напр. "5 10 15" (по умолчанию "8 12"). 1–30 — голосовые клипы, 31+ — сигналы.',
+						'Segundos transcurridos desde el inicio de la inspección separados por espacios, p. ej. "5 10 15" (por defecto "8 12"). 1–30 usan voz; 31+ usan tonos.',
+						'インスペクション開始からの経過秒数をスペース区切りで指定します（例: "5 10 15"、既定 "8 12"）。1〜30は音声、31以上はビープ音です。'
+					)
+				);
 			}
 			kernel.regProp(
 				'tools',
@@ -705,6 +912,22 @@
 						['ミュート', 'チャイム', '音声 (Speech API)']
 					)
 				],
+				1
+			);
+			kernel.regProp(
+				'timer',
+				'cstppInspAudio',
+				0,
+				L('Inspection audio coach', 'Голосовой тренер инспекции', 'Entrenador de voz de inspección', 'インスペクション音声コーチ'),
+				[false],
+				1
+			);
+			kernel.regProp(
+				'timer',
+				'cstppInspWarnTimes',
+				5,
+				L('Inspection warning times (sec)', 'Секунды предупреждений инспекции', 'Segundos de aviso de inspección', 'インスペクション警告の秒数'),
+				['8 12'],
 				1
 			);
 		}
@@ -1085,6 +1308,24 @@
 		}
 
 		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppInspCoachDlg', 'dialog', function (sig, val) {
+				if (val === 'option') {
+					injectInspWarnTimesInput();
+					setTimeout(injectInspWarnTimesInput, 0);
+				}
+			});
+			kernel.regListener('cstppInspWarnProp', 'property', function () {
+				injectInspWarnTimesInput();
+			}, /^cstppInspWarnTimes$/);
+			kernel.regListener('cstppInspCoachSt', 'timerStatus', function (sig, st) {
+				var useIns = (typeof timer !== 'undefined' && typeof timer.checkUseIns === 'function')
+					? !!timer.checkUseIns() : false;
+				if ((st === -3 && !inspCoachActive) || (st === -2 && useIns && !inspCoachActive)) {
+					startInspCoach();
+				} else if (st >= 1 || st === 0 || st === -1) {
+					stopInspCoach();
+				}
+			});
 			kernel.regListener('cstppMbldSt', 'timerStatus', function (sig, st) {
 				if (st >= 1) startMbldWatchdog();
 				else stopMbldWatchdog();
@@ -1109,7 +1350,21 @@
 			evaluateSolveRecords: evaluateSolveRecords,
 			openMultiPuzzleGallery: openMultiPuzzleGallery,
 			stopAllVoicePlayback: stopAllVoicePlayback,
-			tryAutoTagLatestSolve: tryAutoTagLatestSolve
+			tryAutoTagLatestSolve: tryAutoTagLatestSolve,
+			parseInspWarnTimes: parseInspWarnTimes,
+			normalizeInspWarnTimes: normalizeInspWarnTimes,
+			startInspCoach: startInspCoach,
+			stopInspCoach: stopInspCoach,
+			tickInspCoach: inspCoachTick,
+			isInspCoachActive: function () { return !!inspCoachActive; },
+			getInspCoachFired: function () { return inspCoachFired; },
+			getInspCoachLog: function () { return inspCoachLog.slice(); },
+			getInspCoachWarnSecs: function () { return inspCoachWarnSecs.slice(); },
+			setInspCoachElapsedOverride: function (ms) {
+				inspCoachElapsedOverride = (typeof ms === 'number' && isFinite(ms) && ms >= 0) ? ms : null;
+			},
+			clearInspCoachLog: function () { inspCoachLog.length = 0; },
+			injectInspWarnTimesInput: injectInspWarnTimesInput
 		};
 	}
 

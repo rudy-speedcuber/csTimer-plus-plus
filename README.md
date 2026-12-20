@@ -12,7 +12,7 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 ## Download & Install
 
-**[Download latest release (`csTimer++-v1.5.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+**[Download latest release (`csTimer++-v1.6.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).
@@ -51,7 +51,11 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
   - Full **Virtual Cube Keybind Editor** with physical key remapping (EN/RU), wide moves, `Space` binding, and saved presets.
 - **Automatic Local Backups & Safe Export / Import**
   - Automatic local session snapshots (plus an automatic safety backup before every Import) with confirmation diffs before restoring.
-  - All extension settings, presets, recon edits, inspection times, and gyro recordings sync inside standard csTimer exports — while staying 100% compatible with vanilla csTimer.
+  - All extension settings, presets, recon edits, inspection times, and gyro recordings sync inside standard csTimer exports - while staying 100% compatible with vanilla csTimer.
+- **Trash / Undo, Inspection Audio Coach & Cube Health**
+  - **Trash / Undo deleted solves** restores accidentally deleted solves at their original position via a native dialog (up to 100 entries, per-session aware).
+  - **Inspection Audio Coach** (optional) speaks custom warning times (default `8 12` seconds) with 100% offline voice clips 1-30 s and a WebAudio beep fallback.
+  - **Cube Health / Diagnostics** shows battery history, connection counts, SmartCube packet/move/gap metrics, gyro rate, and environment info from Options -> Virtual & Bluetooth.
 
 ---
 

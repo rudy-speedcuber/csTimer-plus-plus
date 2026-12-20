@@ -406,7 +406,10 @@ function createCsTimerEnv(langFile, opts) {
 		'content/multiphase-splits.js',
 		'content/cross-practice.js',
 		'content/vcube-keybinds.js',
+		'content/insp-voice-clips.js',
 		'content/plus-features.js',
+		'content/trash-undo.js',
+		'content/cube-health.js',
 		'content/alg-stats.js'
 	]) {
 		vm.runInContext(fs.readFileSync(path.join(EXT_DIR, f), 'utf8'), ctx, { filename: f });
@@ -2800,6 +2803,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 			'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 			'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 			'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
+			'cstppInspAudio', 'cstppInspWarnTimes', 'cstppCubeHealthBtn',
 			'cstppAutoBackup', 'cstppBackupsBtn', 'cstppToolsManage',
 			'giiGyroMode', 'giiGyroDriftComp', 'giiIncInsp', 'giiGyroReset', 'giiStateReset',
 			'giiStackmatSim', 'giiStackmatPlus2', 'giiStackmatStartMs', 'giiStackmatStopMs', 'giiScrSound', 'cstppVcubeKeybinds'
@@ -3894,7 +3898,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.5.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.6.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3909,7 +3913,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.5.0', 'Popup displays version v1.5.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.6.0', 'Popup displays version v1.6.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4742,8 +4746,8 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 		assert.strictEqual(ppEs.getLocale(), 'es', 'es-es resolves to locale "es"');
 		assert.strictEqual(ppJa.getLocale(), 'ja', 'ja-jp resolves to locale "ja"');
-		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 27, 'All 27 option helps registered in ES');
-		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 27, 'All 27 option helps registered in JA');
+		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 30, 'All 30 option helps registered in ES');
+		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 30, 'All 30 option helps registered in JA');
 		assert(/Método|inspección|giroscopio/i.test(ppEs.getOptionHelpRegistry().cstppMethod.text), 'ES option help translated into Spanish');
 		assert(/解法|リコンストラクション/.test(ppJa.getOptionHelpRegistry().cstppMethod.text), 'JA option help translated into Japanese');
 
@@ -4789,7 +4793,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert(insJa[1].text.includes('判断時間が最長'), 'JA insight localized');
 
 		passed++;
-		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (27/27 options) verified');
+		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (30/30 options) verified');
 	} catch (err) {
 		console.error('  [FAIL] Ao1K / Insights / ES+JA localization test');
 		console.error(err);
@@ -5873,6 +5877,336 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log(`  [PASS] Ergonomic 3x3 Scrambler (10/10 exact WCA states, B moves ${origBTot}->${optBTot}) & Ergonomic Optimal Advisors (+auto y-rot & Rw/Uw/Fw wide moves)`);
 	} catch (err) {
 		console.error('  [FAIL] Ergonomic 3x3 Scrambler & Optimal Advisors test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 83. Inspection Audio Coach: custom timings parser, offline voice clips, BLD mute, options input & csTimer callout suppression
+	try {
+		const coachPlays = [];
+		let coachIntervalCb = null;
+		const env83 = createCsTimerEnv('lang/en-us.js', {
+			preInit(ctx) {
+				ctx.Audio = function (src) {
+					this.src = src;
+					this.volume = 1;
+					this.pause = function () {};
+					this.addEventListener = function () {};
+					this.play = function () { coachPlays.push(this); return Promise.resolve(); };
+				};
+				ctx.setInterval = (fn) => { coachIntervalCb = fn; return 77; };
+				ctx.clearInterval = () => { coachIntervalCb = null; };
+				ctx.__runCoachInterval = () => { if (coachIntervalCb) coachIntervalCb(); };
+				const table = ctx.document.querySelector('table.opttable');
+				const tr = ctx.document.createElement('tr');
+				const td = ctx.document.createElement('td');
+				const hid = ctx.document.createElement('input');
+				hid.setAttribute('name', 'cstppInspWarnTimes');
+				td.appendChild(hid);
+				tr.appendChild(td);
+				table.appendChild(tr);
+			}
+		});
+		const ctx83 = env83.ctx;
+		const pp83 = ctx83.__CSTIMER_PP__;
+		const plus83 = pp83.plus;
+		assert.strictEqual(pp83.getOptionHelpRegistry().cstppInspAudio.text.length > 15, true, 'cstppInspAudio help registered');
+		assert.strictEqual(pp83.getOptionHelpRegistry().cstppInspWarnTimes.text.length > 15, true, 'cstppInspWarnTimes help registered');
+		assert.strictEqual(env83.props.cstppInspAudio, false, 'Inspection audio coach is opt-in (false by default)');
+		assert.strictEqual(env83.props.cstppInspWarnTimes, '8 12', 'Default inspection warning times are 8 12');
+		assert.deepStrictEqual(Array.from(plus83.parseInspWarnTimes('5, 10; 15 10 0 abc 601 30')), [5, 10, 15, 30], 'parseInspWarnTimes filters/dedupes/sorts');
+		assert.deepStrictEqual(Array.from(plus83.parseInspWarnTimes('')), [8, 12], 'Empty warning times falls back to 8 12');
+		assert.deepStrictEqual(Array.from(plus83.parseInspWarnTimes('nonsense 999')), [8, 12], 'Invalid warning times falls back to 8 12');
+		assert.deepStrictEqual(Array.from(plus83.parseInspWarnTimes([3, 2, 3])), [2, 3], 'Array input parsed and sorted');
+
+		// Custom input injection into the native Options row
+		ctx83.kernel.pushSignal('dialog', 'option');
+		const warnInput = env83.optTable.querySelector('[name="cstppInspWarnTimesInput"]');
+		assert(warnInput, 'Visible warning-times input injected into Options row');
+		assert.notStrictEqual(warnInput.attrs && warnInput.attrs.inputmode, 'numeric', 'Warn-times input does not lock Android keyboard to numeric-only (space bar needed)');
+		assert.strictEqual(warnInput.value, '8 12', 'Injected input starts with current value');
+		warnInput.value = '5, 10; x 15';
+		warnInput.listeners.change[0]();
+		assert.strictEqual(warnInput.value, '5 10 15', 'Input normalized on change');
+		assert.strictEqual(env83.props.cstppInspWarnTimes, '5 10 15', 'Normalized warning times saved to kernel prop');
+		// Reopening Options or prop reset syncs existing visible input value
+		env83.props.cstppInspWarnTimes = '6 14';
+		ctx83.kernel.pushSignal('dialog', 'option');
+		assert.strictEqual(warnInput.value, '6 14', 'Existing visible warning-times input re-syncs when Options reopens');
+
+		// Start on inspection status -3, fire clips exactly once at each warning time
+		env83.props.cstppInspAudio = true;
+		env83.props.cstppInspWarnTimes = '8 12';
+		ctx83.kernel.pushSignal('timerStatus', -3);
+		assert.strictEqual(plus83.isInspCoachActive(), true, 'Coach starts on timerStatus -3');
+		assert.strictEqual(typeof coachIntervalCb, 'function', 'Coach schedules tick interval');
+		plus83.setInspCoachElapsedOverride(5000); plus83.tickInspCoach();
+		assert.strictEqual(coachPlays.length, 0, 'No clip before first warning time');
+		plus83.setInspCoachElapsedOverride(8000); plus83.tickInspCoach();
+		assert.strictEqual(coachPlays.length, 1, '8s warning plays one clip');
+		assert.strictEqual(coachPlays[0]._cstppInspCoach, true, 'Coach clip marked as own playback');
+		assert(String(coachPlays[0].src).indexOf('data:audio/') === 0, '8s warning uses offline data URI voice clip');
+		assert.strictEqual(plus83.getInspCoachLog()[0].type, 'voice', '8s warning uses voice clip (<=30)');
+		// Duplicate timerStatus -3 while already inspecting must NOT reset fired state or replay 8s
+		ctx83.kernel.pushSignal('timerStatus', -3);
+		plus83.setInspCoachElapsedOverride(8500); plus83.tickInspCoach();
+		assert.strictEqual(coachPlays.length, 1, 'Duplicate -3 does not reset fired warnings or replay 8s clip');
+		plus83.tickInspCoach();
+		assert.strictEqual(coachPlays.length, 1, 'Warning fires exactly once per inspection');
+		plus83.setInspCoachElapsedOverride(12500); plus83.tickInspCoach();
+		assert.strictEqual(coachPlays.length, 2, '12s warning plays second clip');
+		ctx83.kernel.pushSignal('timerStatus', -1);
+		assert.strictEqual(plus83.isInspCoachActive(), false, 'Coach stops on timerStatus -1');
+
+		// >30s warning uses beep fallback (no voice clip)
+		env83.props.cstppInspWarnTimes = '35';
+		ctx83.kernel.pushSignal('timerStatus', -3);
+		plus83.setInspCoachElapsedOverride(35000); plus83.tickInspCoach();
+		assert.strictEqual(plus83.getInspCoachLog().slice(-1)[0].type, 'beep', 'Warning >30s falls back to beep');
+		ctx83.kernel.pushSignal('timerStatus', 1);
+
+		// -2 starts when inspection is enabled; silent BLD mode mutes coach
+		ctx83.timer._setUseIns(true);
+		env83.props.cstppInspWarnTimes = '5 10 15';
+		ctx83.kernel.pushSignal('timerStatus', -2);
+		assert.strictEqual(plus83.isInspCoachActive(), true, 'Coach starts on -2 when inspection is active');
+		assert.deepStrictEqual(Array.from(plus83.getInspCoachWarnSecs()), [5, 10, 15], 'Custom 5 10 15 warnings applied');
+		ctx83.kernel.pushSignal('timerStatus', -1);
+		env83.props.cstppBldSilent = true;
+		env83.setCurScr(['333ni', 'R U', 0]);
+		ctx83.kernel.pushSignal('timerStatus', -3);
+		assert.strictEqual(plus83.isInspCoachActive(), false, 'Silent BLD mode suppresses Inspection Audio Coach');
+		ctx83.kernel.pushSignal('timerStatus', -1);
+		env83.setCurScr(['333', 'R U', 0]);
+		env83.props.cstppBldSilent = false;
+		env83.props.cstppInspAudio = false;
+		passed++;
+		console.log('  [PASS] Inspection Audio Coach: parse/custom input, voice clips, >30s beep fallback, -3/-2 start, BLD mute');
+	} catch (err) {
+		console.error('  [FAIL] Inspection Audio Coach test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 84. Trash / Undo deleted solves: capture on full-array set, restore at original index, persistence, link + native dialog
+	try {
+		let stored = [];
+		const loadCalls = { n: 0 };
+		const env84 = createCsTimerEnv('lang/en-us.js', {
+			preInit(ctx) {
+				ctx.storage.get = () => JSON.parse(JSON.stringify(stored));
+				ctx.storage.set = (sid, times, startIdx) => {
+					stored = JSON.parse(JSON.stringify(times));
+					return JSON.parse(JSON.stringify(times));
+				};
+				ctx.storage.del = () => {};
+				ctx.stats.getSessionManager = () => ({
+					load: () => { loadCalls.n++; return Promise.resolve(); },
+					save: () => {}
+				});
+				const statsDiv = ctx.document.createElement('div');
+				statsDiv.id = 'stats';
+				const optDiv = ctx.document.createElement('div');
+				optDiv.id = 'statOptDiv';
+				statsDiv.appendChild(optDiv);
+				ctx.document.body.appendChild(statsDiv);
+			}
+		});
+		const ctx84 = env84.ctx;
+		const pp84 = ctx84.__CSTIMER_PP__;
+		const trash84 = pp84.trash;
+		const mkRow = (i) => [[0, 9000 + i * 100], 'R U R\' ' + i, i === 2 ? 'PLL Skip' : '', 1700000000000 + i * 1000, ['R@0', '333']];
+		const rows = [mkRow(0), mkRow(1), mkRow(2), mkRow(3), mkRow(4)];
+		assert.strictEqual(trash84.hasStorageHooks(), true, 'storage.get/set wrapped for Trash');
+		trash84.seedMirror(1, rows);
+		assert.strictEqual(trash84.mountLink(), true, 'Trash link mounted into stats panel');
+		const statsDiv84 = ctx84.document.getElementById('stats');
+		const link84 = statsDiv84.firstElementChild.querySelector('.cstpp-trash-link');
+		assert(link84 && /Trash \(0\)/.test(link84.textContent), 'Trash link shows initial 0 count');
+
+		// Delete index 1 via full-session save
+		const afterDel1 = rows.filter((_, i) => i !== 1);
+		ctx84.storage.set(1, afterDel1, 0);
+		assert.strictEqual(trash84.list().length, 1, 'Deletion captured into Trash');
+		const ent1 = trash84.list()[0];
+		assert.strictEqual(ent1.session, 1, 'Entry records session id');
+		assert.strictEqual(ent1.index, 1, 'Entry records deleted index');
+		assert.deepStrictEqual(ent1.row, rows[1], 'Entry stores exact deleted row');
+		assert(/Trash \(1\)/.test(link84.textContent), 'Trash link count updates after delete');
+		assert((ctx84.localStorage['cstpp_trash_v1'] || '').includes('PLL') === false, 'localStorage persists trash JSON');
+		assert(JSON.parse(ctx84.localStorage['cstpp_trash_v1']).length === 1, 'Persisted trash contains 1 entry');
+
+		// Delete last row too (now 3 rows, original index 4)
+		const afterDel2 = afterDel1.slice(0, -1);
+		ctx84.storage.set(1, afterDel2, 0);
+		assert.strictEqual(trash84.list().length, 2, 'Second deletion captured');
+		assert.strictEqual(trash84.list()[0].index, 3, 'Newest entry is listed first with its index 3 (last of 4)');
+
+		// Clicking Trash opens native csTimer dialog
+		link84.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });
+		assert.strictEqual(env84.dialogsShown[env84.dialogsShown.length - 1].cls, 'cstpp_trash', 'Trash link opens native cstpp_trash dialog');
+		trash84.openDialog();
+		assert.strictEqual(env84.dialogsShown[env84.dialogsShown.length - 1].cls, 'cstpp_trash', 'openDialog uses cstpp_trash class');
+
+		// Restore both entries -> original order restored, active session refreshed
+		const beforeLoads = loadCalls.n;
+		trash84.restore(trash84.list()[1].id); // index 1 first
+		assert.strictEqual(stored.length, 4, 'First restore re-inserted row');
+		assert.deepStrictEqual(stored[1], rows[1], 'Restored row placed at original index 1');
+		assert.strictEqual(trash84.list()[0].index, 4, 'Later entry index shifts right after earlier restore');
+		trash84.restore(trash84.list()[0].id); // shifted to index 4 -> appends at end
+		assert.deepStrictEqual(stored, rows, 'All deleted rows restored in original order');
+		assert.strictEqual(trash84.list().length, 0, 'Trash empty after restoring both');
+		assert(loadCalls.n > beforeLoads, 'Active session refreshed via sessionManager.load()');
+
+		// Clear session captures all rows; clear() empties Trash; modifications/growth ignored
+		ctx84.storage.set(1, rows, 0);
+		assert.strictEqual(trash84.list().length, 0, 'Growing session does not create trash entries');
+		ctx84.storage.set(1, [], 0);
+		assert.strictEqual(trash84.list().length, 5, 'Clearing session captures all deleted solves');
+		const modified = rows.map((r) => r.slice());
+		modified[2] = [[0, 12345], 'R U', 'changed', 1700000000000, ['R@0', '333']];
+		ctx84.storage.set(1, modified, 0);
+		assert.strictEqual(trash84.list().length, 5, 'In-place modification is not treated as deletion');
+		assert.strictEqual(trash84.clear(), 5, 'clear() returns removed count');
+		assert.strictEqual(trash84.list().length, 0, 'Trash cleared');
+		assert.strictEqual(ctx84.localStorage['cstpp_trash_v1'], '[]', 'Cleared Trash persisted');
+
+		// Multi-delete [1, 2] and restore in BOTH forward (1 then 2) and reverse (2 then 1) order
+		const fourRows = [mkRow(0), mkRow(1), mkRow(2), mkRow(3)];
+		stored = JSON.parse(JSON.stringify(fourRows));
+		ctx84.storage.set(1, fourRows, 0);
+		ctx84.storage.set(1, [fourRows[0], fourRows[3]], 1); // multi-delete indices 1 & 2
+		assert.strictEqual(trash84.list().length, 2, 'Multi-delete captures both rows');
+		const entB = trash84.list().find((e) => e.row[0][1] === fourRows[1][0][1]);
+		const entC = trash84.list().find((e) => e.row[0][1] === fourRows[2][0][1]);
+		trash84.restore(entB.id);
+		trash84.restore(entC.id);
+		assert.deepStrictEqual(stored, fourRows, 'Multi-delete forward restore preserves exact order [0,1,2,3]');
+
+		ctx84.storage.set(1, [fourRows[0], fourRows[3]], 1); // multi-delete again
+		const entB2 = trash84.list().find((e) => e.row[0][1] === fourRows[1][0][1]);
+		const entC2 = trash84.list().find((e) => e.row[0][1] === fourRows[2][0][1]);
+		trash84.restore(entC2.id); // reverse order: C first, then B
+		trash84.restore(entB2.id);
+		assert.deepStrictEqual(stored, fourRows, 'Multi-delete reverse restore preserves exact order [0,1,2,3]');
+
+		// Out-of-order deletions: delete index 2, then delete index 0, then restore index 2 FIRST
+		ctx84.storage.set(1, [fourRows[0], fourRows[1], fourRows[3]], 2);
+		ctx84.storage.set(1, [fourRows[1], fourRows[3]], 0);
+		const entC3 = trash84.list().find((e) => e.row[0][1] === fourRows[2][0][1]);
+		const entA3 = trash84.list().find((e) => e.row[0][1] === fourRows[0][0][1]);
+		trash84.restore(entC3.id);
+		assert.deepStrictEqual(stored, [fourRows[1], fourRows[2], fourRows[3]], 'Restoring later-deleted item after earlier deletion lands in exact slot');
+		trash84.restore(entA3.id);
+		assert.deepStrictEqual(stored, fourRows, 'Restoring remaining item reconstructs full session [0,1,2,3]');
+
+		// storage.del(ssidx, sessionIdxMax) purges deleted session trash and remaps swapped session
+		trash84.seedMirror(2, [mkRow(0), mkRow(1)]);
+		ctx84.storage.set(1, [fourRows[0], fourRows[1], fourRows[2]], 3); // trash in session 1
+		ctx84.storage.set(2, [mkRow(0)], 1); // trash in session 2
+		assert.strictEqual(trash84.list().length, 2, 'Trash holds entries across sessions 1 and 2');
+		ctx84.storage.del(1, 2); // delete session 1, swap session 2 -> session 1
+		assert.strictEqual(trash84.list().length, 1, 'Deleted session 1 trash entry purged on storage.del');
+		assert.strictEqual(trash84.list()[0].session, 1, 'Swapped session 2 trash entry remapped to session 1');
+		assert.strictEqual(trash84.formatTime([[2000, 10340], 'R', '', 0]), '12.34+', 'formatTime appends + for +2 penalties');
+		assert.strictEqual(trash84.formatTime([[-1, 10340], 'R', '', 0]), 'DNF', 'formatTime shows DNF');
+		trash84.clear();
+
+		// CSS defines responsive native dialog geometry
+		const css84 = fs.readFileSync(path.join(EXT_DIR, 'content/styles.css'), 'utf8');
+		assert(/\.dialogcstpp_trash[\s\S]*?\.dialogcstpp_cube_health[\s\S]*?top:\s*\d+%/.test(css84), 'styles.css defines dialog geometry for Trash & Cube Health');
+
+		passed++;
+		console.log('  [PASS] Trash / Undo deleted solves: capture, restore order, persistence, stats link & native dialog');
+	} catch (err) {
+		console.error('  [FAIL] Trash / Undo deleted solves test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 85. Cube Health / Diagnostics: battery history, packets, gyro Hz, disconnect, report, native dialog & Options button
+	try {
+		const env85 = createCsTimerEnv('lang/en-us.js');
+		const ctx85 = env85.ctx;
+		const pp85 = ctx85.__CSTIMER_PP__;
+		const health85 = pp85.cubeHealth;
+		assert(health85 && typeof health85.getSnapshot === 'function', 'CSTPP.cubeHealth API exposed');
+		health85.reset();
+		assert.strictEqual(pp85.getOptionHelpRegistry().cstppCubeHealthBtn.text.length > 15, true, 'cstppCubeHealthBtn help registered');
+
+		// Options button row injection into vrc tab + [?] span + click opens dialog
+		ctx85.kernel.pushSignal('dialog', 'option');
+		const hRow = env85.optTable.querySelector('.cstpp-health-opt-row');
+		assert(hRow, 'Cube Health option row injected into table.opttable');
+		const hHelp = hRow.children[0].children.find((c) => c.className === 'click opthelp' && c.attrs && c.attrs.data === 'cstppCubeHealthBtn');
+		assert(hHelp && hHelp.textContent === ' [?] ', 'Cube Health row has native clickable [?] help span');
+		const hBtn = hRow.children[0].children.find((c) => c.tagName === 'INPUT');
+		assert(hBtn && /Diagnostics/i.test(hBtn.value), 'Cube Health button present');
+
+		// Battery reading via wrapped giikerutil.updateBattery
+		ctx85.giikerutil.updateBattery([87, 'GAN12*']);
+		let snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.batteryLevel, 87, 'Battery level recorded');
+		assert.strictEqual(snap85.deviceName, 'GAN12', 'Device name cleaned and recorded');
+		assert.strictEqual(snap85.batteryReadings, 1, 'Battery reading counted');
+		assert.strictEqual(snap85.batteryHistory.length, 1, 'Battery history entry stored');
+
+		// Packet callback metrics (prevMoves is a rolling history buffer; each non-empty callback = 1 new move)
+		ctx85.GiikerCube.callback(ctx85.mathlib.SOLVED_FACELET, [], [0, Date.now()], 'GAN12*', '333'); // initial state packet (0 moves)
+		ctx85.GiikerCube.callback(ctx85.mathlib.SOLVED_FACELET, ['R '], [0, Date.now() + 1], 'GAN12*', '333');
+		ctx85.GiikerCube.callback(ctx85.mathlib.SOLVED_FACELET, ['U ', 'R '], [0, Date.now() + 2], 'GAN12*', '333');
+		snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.packets, 3, 'Giiker callbacks counted as packets');
+		assert.strictEqual(snap85.moves, 2, 'Rolling prevMoves history counts 1 move per non-empty callback (not prevMoves.length)');
+		assert(snap85.connects >= 1, 'Connection counted');
+
+		// Disconnect resets packet/gyro gap baselines so reconnecting later does not create false >2s stall gaps
+		const discTs = Date.now() + 50000;
+		health85.recordDisconnect();
+		health85.recordPacket('GAN12*', '333', ['F '], discTs);
+		snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.packetGapsOver2s, 0, 'Idle time while disconnected does not trigger false >2s packet gap');
+		assert.strictEqual(snap85.moves, 3, 'Move after reconnect counted accurately');
+
+		// Gyro metrics: emit + explicit intervals -> Hz estimate
+		pp85.emitGyro({ x: 0, y: 0, z: 0, w: 1 });
+		const baseTs = Date.now() + 10000;
+		health85.recordGyro(null, baseTs);
+		health85.recordGyro(null, baseTs + 20);
+		snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.gyroSamples, 3, 'Gyro samples counted (emit + 2 explicit)');
+		assert(Math.abs(snap85.gyroHz - 50) < 0.01, `Gyro rate estimated 50 Hz, got ${snap85.gyroHz}`);
+		assert(snap85.gyroMaxGapMs >= 500, 'Gyro gap recorded');
+		assert(snap85.gyroGapsOver500ms >= 1, 'Gyro >500ms gaps counted');
+
+		// Disconnect event
+		pp85.emit('deviceDisconnected');
+		snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.connected, false, 'Disconnect reflected in snapshot');
+		assert(snap85.disconnects >= 1, 'Disconnect counted');
+
+		const rep85 = health85.formatReport(snap85);
+		assert(/87%/.test(rep85) && /GAN12/.test(rep85) && /50\.0 Hz/.test(rep85), 'formatReport includes battery, device and gyro Hz');
+		assert(/v1\.6\.0/.test(rep85), 'formatReport includes extension version');
+
+		// Open dialog via button click + direct call
+		hBtn.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });
+		assert.strictEqual(env85.dialogsShown[env85.dialogsShown.length - 1].cls, 'cstpp_cube_health', 'Cube Health button opens cstpp_cube_health dialog');
+		health85.openDialog();
+		assert.strictEqual(env85.dialogsShown[env85.dialogsShown.length - 1].cls, 'cstpp_cube_health', 'openDialog uses cstpp_cube_health class');
+
+		// Reset clears metrics
+		health85.reset();
+		snap85 = health85.getSnapshot();
+		assert.strictEqual(snap85.packets, 0, 'reset() clears packets');
+		assert.strictEqual(snap85.batteryReadings, 0, 'reset() clears battery history');
+		assert.strictEqual(snap85.gyroSamples, 0, 'reset() clears gyro samples');
+
+		passed++;
+		console.log('  [PASS] Cube Health / Diagnostics: battery, packets, gyro Hz, disconnect, report, Options row & native dialog');
+	} catch (err) {
+		console.error('  [FAIL] Cube Health / Diagnostics test');
 		console.error(err);
 		process.exitCode = 1;
 	}

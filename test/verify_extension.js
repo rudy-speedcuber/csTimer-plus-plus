@@ -3898,7 +3898,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.6.0', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.6.1', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3913,7 +3913,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.6.0', 'Popup displays version v1.6.0');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.6.1', 'Popup displays version v1.6.1');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -6188,7 +6188,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 		const rep85 = health85.formatReport(snap85);
 		assert(/87%/.test(rep85) && /GAN12/.test(rep85) && /50\.0 Hz/.test(rep85), 'formatReport includes battery, device and gyro Hz');
-		assert(/v1\.6\.0/.test(rep85), 'formatReport includes extension version');
+		assert(/v1\.6\.1/.test(rep85), 'formatReport includes extension version');
 
 		// Open dialog via button click + direct call
 		hBtn.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });

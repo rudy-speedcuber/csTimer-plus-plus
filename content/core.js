@@ -3946,7 +3946,7 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.6.0',
+		version: '1.6.1',
 		ergonomics: {
 			scoreMoveSequence: scoreMoveSequence,
 			collapseMoveRotations: collapseMoveRotations,

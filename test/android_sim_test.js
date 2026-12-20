@@ -47,7 +47,7 @@ window.__MOCK_BAT = {
 	level: null,
 	name: '',
 	isRu: true,
-	version: '1.4.1',
+	version: '1.5.0',
 	theme: {
 		bg: '#1c2430',
 		board: '#273242',
@@ -272,7 +272,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			if (consoleErrors.length) throw new Error('Console exceptions: ' + consoleErrors.join('; '));
-			if (info.version !== '1.4.1') throw new Error('Expected version 1.4.1, got ' + info.version);
+			if (info.version !== '1.5.0') throw new Error('Expected version 1.5.0, got ' + info.version);
 			if (!info.scrVisible || info.scrTextLen < 10) throw new Error('Scramble view not rendered: ' + JSON.stringify(info));
 			if (info.docScrollW > info.docClientW + 2) throw new Error(`Horizontal page overflow on 360px: scrollW=${info.docScrollW} > clientW=${info.docClientW}`);
 			console.log(`         v${info.version}, mobile=${info.isMobileBody}, viewport=${info.docClientW}px, scrollW=${info.docScrollW}px, chunks=${info.chunks}`);
@@ -622,7 +622,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			await sleep(150);
 			const optChk = await cdp.eval(`(() => {
 				const extHelpKeys = [
-					'cstppMethod', 'cstppInsTime', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
+					'cstppMethod', 'cstppInsTime', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 					'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts', 'cstppBldSilent',
 					'cstppRecAlerts', 'cstppRecSound', 'cstppAutoBackup',
 					'cstppBackupsBtn', 'cstppToolsManage', 'giiGyroMode', 'giiGyroDriftComp',
@@ -689,7 +689,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			if (res.insp0 !== 7350 || res.insp1 !== -1) {
 				throw new Error('Inspection time stat mismatch (expected 7350 & -1): ' + JSON.stringify(res));
 			}
-			if (optChk.optHelpCount !== 26 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
+			if (optChk.optHelpCount !== 27 || !optChk.smExpanded || !optChk.vcExpanded || !optChk.hasStackmatCb ||
 				optChk.gyroVals.join(',') !== 'on,off' || !optChk.vrcMpVals.includes('beginner') ||
 				optChk.vrcMpVals.includes('cf4op') || optChk.vrcMpVals.includes('cf4o2p2') ||
 				!optChk.methodVals.includes('beginner') || !optChk.hasNewControls ||
@@ -1009,7 +1009,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				};
 			})()`);
 			console.log('         Popup disconnected on 360px:', JSON.stringify(idleP));
-			if (idleP.ver !== 'v1.4.1' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
+			if (idleP.ver !== 'v1.5.0' || idleP.bgVar !== '#1c2430' || idleP.boardVar !== '#273242' || !idleP.isFlat ||
 				!idleP.idleShown || !idleP.connHidden || idleP.cH < 32 || idleP.oH < 32 || idleP.scrollW > idleP.clientW + 1) {
 				throw new Error('Bad disconnected popup render: ' + JSON.stringify(idleP));
 			}

@@ -457,14 +457,14 @@
 			}
 			cur = widDel;
 
-			// Pass B1/B2: Collapse remaining simultaneous (outer + rot) / (rot + outer) matching Rw/Lw/Uw/Fw (dt <= 110ms, never Dw/Bw).
+			// Pass B1/B2: Collapse remaining simultaneous (outer + rot) / (rot + outer) matching Rw/Lw/Uw/Fw (dt <= 200ms for x/z, 110ms for y; never Dw/Bw).
 			var wid = [];
 			for (var k = 0; k < cur.length; k++) {
-				// Pass B1: Simultaneous outer + rot (dt <= 110ms, only L->Rw, R->Lw, D->Uw, B->Fw; never U->Dw or F->Bw)
-				if (k + 1 < cur.length && !cur[k].isRot && !cur[k].isInspection && cur[k + 1].isRot && !cur[k + 1].isInspection &&
-					Math.abs((cur[k + 1].ts || 0) - (cur[k].ts || 0)) <= 110) {
+				// Pass B1: Simultaneous outer + rot (only L->Rw, R->Lw, D->Uw, B->Fw; never U->Dw or F->Bw)
+				if (k + 1 < cur.length && !cur[k].isRot && !cur[k].isInspection && cur[k + 1].isRot && !cur[k + 1].isInspection) {
 					var mOut1 = /^([RLDB])(['2]?)$/.exec(cur[k].str);
-					if (mOut1) {
+					var maxDt1 = (mOut1 && mOut1[1] === 'D') ? 110 : 200;
+					if (mOut1 && Math.abs((cur[k + 1].ts || 0) - (cur[k].ts || 0)) <= maxDt1) {
 						var ax1 = URFDLB.indexOf(mOut1[1]);
 						var pw1 = parsePow(mOut1[2]);
 						var wAx1 = (ax1 + 3) % 6;
@@ -476,11 +476,11 @@
 						}
 					}
 				}
-				// Pass B2: Simultaneous rot + outer (dt <= 110ms, only L->Rw, R->Lw, D->Uw, B->Fw)
-				if (k + 1 < cur.length && cur[k].isRot && !cur[k].isInspection && !cur[k + 1].isRot && !cur[k + 1].isInspection &&
-					Math.abs((cur[k + 1].ts || 0) - (cur[k].ts || 0)) <= 110) {
+				// Pass B2: Simultaneous rot + outer (only L->Rw, R->Lw, D->Uw, B->Fw)
+				if (k + 1 < cur.length && cur[k].isRot && !cur[k].isInspection && !cur[k + 1].isRot && !cur[k + 1].isInspection) {
 					var mOut2 = /^([RLDB])(['2]?)$/.exec(cur[k + 1].str);
-					if (mOut2) {
+					var maxDt2 = (mOut2 && mOut2[1] === 'D') ? 110 : 200;
+					if (mOut2 && Math.abs((cur[k + 1].ts || 0) - (cur[k].ts || 0)) <= maxDt2) {
 						var ax2 = URFDLB.indexOf(mOut2[1]);
 						var pw2 = parsePow(mOut2[2]);
 						var wAx2 = (ax2 + 3) % 6;
@@ -1574,53 +1574,184 @@
 	var CROSS_FACE_NAMES_EN = ['Yellow (D)', 'White (U)', 'Orange (L)', 'Red (R)', 'Green (F)', 'Blue (B)'];
 	var CROSS_FACE_NAMES_RU = ['Жёлтый (D)', 'Белый (U)', 'Оранжевый (L)', 'Красный (R)', 'Зелёный (F)', 'Синий (B)'];
 
-	function solveOptimalCross(scrambleStr, urfdlbFaceIdx) {
-		if (!scrambleStr || typeof cross === 'undefined' || typeof cross.solve !== 'function' ||
-			typeof cubeutil === 'undefined' || typeof cubeutil.parseScramble !== 'function') {
-			return null;
+	function scoreAdvisorMoves(toks) {
+		if (CSTPP && CSTPP.ergonomics && typeof CSTPP.ergonomics.scoreMoveSequence === 'function') {
+			return CSTPP.ergonomics.scoreMoveSequence(toks, 'solve').score;
 		}
-		var key = String(scrambleStr).trim();
-		if (!key) return null;
-		var allSols = optCrossCache[key];
-		if (!allSols) {
-			try {
-				var parsed = cubeutil.parseScramble(key, 'FRUBLD');
-				if (!parsed || !parsed.length) return null;
-				allSols = cross.solve(parsed);
-				if (!Array.isArray(allSols) || allSols.length < 6) return null;
-				if (optCrossCacheSize > 400) { optCrossCache = {}; optCrossCacheSize = 0; }
-				optCrossCache[key] = allSols;
-				optCrossCacheSize++;
-			} catch (e) {
-				return null;
-			}
-		}
-		var cIdx = (typeof urfdlbFaceIdx === 'number' && urfdlbFaceIdx >= 0 && urfdlbFaceIdx < 6)
-			? URFDLB_TO_CROSS_IDX[urfdlbFaceIdx] : 0;
-		var sol = allSols[cIdx] || [];
-		var rot = CROSS_ROT_PREFIX[cIdx] || '';
-		var movesStr = (rot ? rot + ' ' : '') + sol.join(' ').replace(/\s+/g, ' ').trim();
-		return {
-			kind: 'cross',
-			crossIdx: cIdx,
-			urfdlbFaceIdx: urfdlbFaceIdx,
-			faceNameEn: CROSS_FACE_NAMES_EN[cIdx],
-			faceNameRu: CROSS_FACE_NAMES_RU[cIdx],
-			rotPrefix: rot,
-			moves: sol.slice(),
-			movesStr: movesStr.trim(),
-			len: sol.length
-		};
+		return toks ? toks.length : 0;
 	}
 
-	// Lazy Optimal X-Cross Solver (exact mathlib.Searcher pruning tables on chosen face)
-	var _xcInitDone = false;
-	var _xcCmv, _xcPmul, _xcFmul, _xcPermPrun, _xcFlipPrun, _xcE1mv, _xcC1mv, _xcEcPrun, _xcSearcher;
+	function mapSearcherSolTokens(sol, faceChars) {
+		var out = [];
+		for (var i = 0; i < sol.length; i++) {
+			var suf = " 2'".charAt(sol[i][1]);
+			out.push(faceChars.charAt(sol[i][0]) + (suf === ' ' ? '' : suf));
+		}
+		return out;
+	}
 
-	function ensureXCrossSolver() {
-		if (_xcInitDone) return !!_xcSearcher;
-		_xcInitDone = true;
-		if (typeof mathlib === 'undefined' || !mathlib.createMove || !mathlib.edgeMove || !mathlib.createPrun ||
+	// Exact face conjugation maps verified on CubieCube: rot + conj(rot, m) === m + rot
+	var ADVISOR_CONJ_MAP = {
+		"y":  { U: 'U', D: 'D', R: 'F', F: 'L', L: 'B', B: 'R' },
+		"y'": { U: 'U', D: 'D', R: 'B', B: 'L', L: 'F', F: 'R' },
+		"y2": { U: 'U', D: 'D', R: 'L', L: 'R', F: 'B', B: 'F' },
+		"x":  { R: 'R', L: 'L', F: 'U', U: 'B', B: 'D', D: 'F' },
+		"x'": { R: 'R', L: 'L', U: 'F', F: 'D', D: 'B', B: 'U' },
+		"x2": { R: 'R', L: 'L', U: 'D', D: 'U', F: 'B', B: 'F' }
+	};
+	var ADVISOR_ROT_WIDE_COLLAPSE = {
+		'x|L': 'Rw', "x'|L'": "Rw'", 'x2|L2': 'Rw2',
+		'y|D': 'Uw', "y'|D'": "Uw'", 'y2|D2': 'Uw2',
+		'z|B': 'Fw', "z'|B'": "Fw'", 'z2|B2': 'Fw2'
+	};
+	// Exact cancellation when leading rot + opposite wide cancel the rotation (e.g. x' Rw === L, y' Uw === D)
+	var ADVISOR_ROT_WIDE_CANCEL = {
+		"x'|Rw": 'L', "x|Rw'": "L'", 'x2|Rw2': 'L2',
+		"y'|Uw": 'D', "y|Uw'": "D'", 'y2|Uw2': 'D2',
+		"z'|Fw": 'B', "z|Fw'": "B'", 'z2|Fw2': 'B2'
+	};
+	var ADVISOR_WIDE_SUB_Y = {
+		'D':  { w: 'Uw',  fwd: 'y'  },
+		"D'": { w: "Uw'", fwd: "y'" },
+		'D2': { w: 'Uw2', fwd: 'y2' }
+	};
+	var ADVISOR_WIDE_SUB_Y2 = {
+		'D2': { w: 'Uw2', fwd: 'y2' }
+	};
+	var ADVISOR_WIDE_SUB_X = {
+		'L':  { w: 'Rw',  fwd: 'x'  },
+		"L'": { w: "Rw'", fwd: "x'" },
+		'L2': { w: 'Rw2', fwd: 'x2' }
+	};
+
+	function conjugateAdvisorTokens(toks, rotStr) {
+		var mp = ADVISOR_CONJ_MAP[rotStr];
+		if (!mp) return toks.slice();
+		var out = [];
+		for (var i = 0; i < toks.length; i++) {
+			var t = toks[i];
+			var isW = t.length >= 2 && t.charAt(1) === 'w';
+			var f = t.charAt(0);
+			var nf = mp[f];
+			out.push(nf ? (nf + (isW ? 'w' : '') + t.slice(isW ? 2 : 1)) : t);
+		}
+		return out;
+	}
+
+	function combineAdvisorRotWithY(baseRot, yRot) {
+		if (!yRot) return baseRot || '';
+		var parts = baseRot ? baseRot.trim().split(/\s+/).filter(Boolean) : [];
+		if (parts.length && /^y/.test(parts[parts.length - 1])) {
+			var prev = parts.pop();
+			var p1 = prev === 'y' ? 1 : (prev === 'y2' ? 2 : 3);
+			var p2 = yRot === 'y' ? 1 : (yRot === 'y2' ? 2 : 3);
+			var sum = (p1 + p2) % 4;
+			if (sum === 1) parts.push('y');
+			else if (sum === 2) parts.push('y2');
+			else if (sum === 3) parts.push("y'");
+		} else {
+			parts.push(yRot);
+		}
+		return parts.join(' ');
+	}
+
+	function advisorRotPenalty(rotStr) {
+		if (!rotStr) return 0;
+		var parts = rotStr.trim().split(/\s+/).filter(Boolean);
+		var pen = 0;
+		for (var i = 0; i < parts.length; i++) {
+			pen += (parts[i].length === 2 && parts[i].charAt(1) === '2') ? 0.14 : 0.10;
+		}
+		return pen;
+	}
+
+	function optimizeAdvisorWideMoves(toks, subTbl) {
+		var bestToks = toks;
+		var bestSc = scoreAdvisorMoves(toks);
+		if (!subTbl || toks.length < 2) return { toks: bestToks, score: bestSc };
+
+		// Up to 2 passes of greedy single-move wide rewrites (e.g. D B' -> Uw R', L' B -> Rw' U)
+		var cur = toks;
+		var curSc = bestSc;
+		for (var pass = 0; pass < 2; pass++) {
+			var improved = false;
+			var nextBest = cur;
+			var nextBestSc = curSc;
+			for (var i = 0; i < cur.length - 1; i++) {
+				var rule = subTbl[cur[i]];
+				if (!rule) continue;
+				var tail = conjugateAdvisorTokens(cur.slice(i + 1), rule.fwd);
+				var cand = cur.slice(0, i).concat([rule.w], tail);
+				var sc = scoreAdvisorMoves(cand);
+				if (sc <= nextBestSc - 0.35) {
+					nextBest = cand;
+					nextBestSc = sc;
+					improved = true;
+				}
+			}
+			if (!improved) break;
+			cur = nextBest;
+			curSc = nextBestSc;
+		}
+		return { toks: cur, score: curSc };
+	}
+
+	function tryCollapseAdvisorLeadRot(rotStr, toks) {
+		if (!rotStr || !toks || !toks.length) return { rot: rotStr || '', toks: toks, collapsed: false };
+		var rParts = rotStr.trim().split(/\s+/).filter(Boolean);
+		if (!rParts.length) return { rot: '', toks: toks, collapsed: false };
+		var lastRot = rParts[rParts.length - 1];
+		var key = lastRot + '|' + toks[0];
+		var cancelOuter = ADVISOR_ROT_WIDE_CANCEL[key];
+		if (cancelOuter) {
+			return { rot: rParts.slice(0, -1).join(' '), toks: [cancelOuter].concat(toks.slice(1)), collapsed: true };
+		}
+		var wide = ADVISOR_ROT_WIDE_COLLAPSE[key];
+		if (!wide) return { rot: rotStr, toks: toks, collapsed: false };
+		var newRot = rParts.slice(0, -1).join(' ');
+		var newToks = [wide].concat(toks.slice(1));
+		var origTotal = scoreAdvisorMoves(toks) + advisorRotPenalty(rotStr);
+		var newTotal = scoreAdvisorMoves(newToks) + advisorRotPenalty(newRot) - 0.15;
+		if (newTotal <= origTotal) {
+			return { rot: newRot, toks: newToks, collapsed: true };
+		}
+		return { rot: rotStr, toks: toks, collapsed: false };
+	}
+
+	/**
+	 * Pick the most ergonomic inspection y-angle + wide-move rewrite (e.g. z2 B' D' F' B2 -> z2 y R' D' L' R2,
+	 * D B' -> Uw R', x' L' ... -> Rw' ...) while preserving 100% exact optimal STM length.
+	 */
+	function polishAdvisorCandidate(baseRot, rawToks, mode) {
+		var yChoices = mode === 'cross' ? ['', 'y', "y'", 'y2'] : (mode === 'zz' ? ['', 'y2'] : ['']);
+		var subTbl = mode === 'cross' ? ADVISOR_WIDE_SUB_Y : (mode === 'zz' ? ADVISOR_WIDE_SUB_Y2 : (mode === 'roux' ? ADVISOR_WIDE_SUB_X : null));
+		var best = null;
+		for (var yi = 0; yi < yChoices.length; yi++) {
+			var yRot = yChoices[yi];
+			var rot = combineAdvisorRotWithY(baseRot, yRot);
+			var conj = yRot ? conjugateAdvisorTokens(rawToks, yRot) : rawToks.slice();
+			var wid = optimizeAdvisorWideMoves(conj, subTbl);
+			var col = tryCollapseAdvisorLeadRot(rot, wid.toks);
+			var finalRot = col.rot;
+			var finalToks = col.toks;
+			var totalScore = scoreAdvisorMoves(finalToks) + advisorRotPenalty(finalRot) - (col.collapsed ? 0.15 : 0);
+			if (!best || totalScore < best.score) {
+				best = { rot: finalRot, toks: finalToks, score: totalScore };
+			}
+		}
+		return best || { rot: baseRot || '', toks: rawToks.slice(), score: scoreAdvisorMoves(rawToks) };
+	}
+
+	// Shared Cross & X-Cross Pruning Tables (exact mathlib.Searcher)
+	var _crossPrunInitDone = false;
+	var _xcInitDone = false;
+	var _xcCmv, _xcPmul, _xcFmul, _xcPermPrun, _xcFlipPrun, _crossPmv, _crossFmv, _crossOptSearcher;
+	var _xcE1mv, _xcC1mv, _xcEcPrun, _xcSearcher;
+
+	function ensureCrossPrunTables() {
+		if (_crossPrunInitDone) return !!_crossOptSearcher;
+		_crossPrunInitDone = true;
+		if (typeof mathlib === 'undefined' || !mathlib.edgeMove || !mathlib.createPrun ||
 			!mathlib.setNPerm || !mathlib.getNPerm || !mathlib.Cnk || !mathlib.getPruning || !mathlib.Searcher) {
 			return false;
 		}
@@ -1666,12 +1797,104 @@
 				_xcCmv[mv] = [];
 				for (var cb = 0; cb < 495; cb++) _xcCmv[mv][cb] = getCombMv(cb, mv);
 			}
-			var pmv = function (x, m) { var bb = _xcCmv[m][~~(x / 24)]; return 24 * ~~(bb / 384) + _xcPmul[x % 24][(bb >> 4) % 24]; };
-			var fmv = function (x, m) { var aa = _xcCmv[m][x >> 4]; return (~~(aa / 384) << 4) | (_xcFmul[x & 15][(aa >> 4) % 24] ^ (aa & 15)); };
+			_crossPmv = function (x, m) { var bb = _xcCmv[m][~~(x / 24)]; return 24 * ~~(bb / 384) + _xcPmul[x % 24][(bb >> 4) % 24]; };
+			_crossFmv = function (x, m) { var aa = _xcCmv[m][x >> 4]; return (~~(aa / 384) << 4) | (_xcFmul[x & 15][(aa >> 4) % 24] ^ (aa & 15)); };
 			_xcPermPrun = []; _xcFlipPrun = [];
-			createPrun(_xcPermPrun, 0, 11880, 6, pmv);
-			createPrun(_xcFlipPrun, 0, 7920, 6, fmv);
+			createPrun(_xcPermPrun, 0, 11880, 6, _crossPmv);
+			createPrun(_xcFlipPrun, 0, 7920, 6, _crossFmv);
+			_crossOptSearcher = new mathlib.Searcher(
+				function (idx) { return idx[0] === 0 && idx[1] === 0; },
+				function (idx) { return Math.max(getPruning(_xcPermPrun, idx[0]), getPruning(_xcFlipPrun, idx[1])); },
+				function (idx, m4) { return [_crossPmv(idx[0], m4), _crossFmv(idx[1], m4)]; },
+				6, 3, [1, 2, 4, 9, 18, 36]
+			);
+			return true;
+		} catch (e) {
+			_crossOptSearcher = null;
+			return false;
+		}
+	}
 
+	function solveOptimalCross(scrambleStr, urfdlbFaceIdx) {
+		if (!scrambleStr || typeof cubeutil === 'undefined' || typeof cubeutil.parseScramble !== 'function') {
+			return null;
+		}
+		var key = String(scrambleStr).trim();
+		if (!key) return null;
+		var cIdx = (typeof urfdlbFaceIdx === 'number' && urfdlbFaceIdx >= 0 && urfdlbFaceIdx < 6)
+			? URFDLB_TO_CROSS_IDX[urfdlbFaceIdx] : 0;
+		var cacheKey = key + '|' + cIdx;
+		if (optCrossCache[cacheKey]) return optCrossCache[cacheKey];
+
+		var baseRot = CROSS_ROT_PREFIX[cIdx] || '';
+		var bestCand = null;
+		try {
+			var parsed = cubeutil.parseScramble(key, 'FRUBLD');
+			if (!parsed || !parsed.length) return null;
+			if (ensureCrossPrunTables()) {
+				var flip = 0, perm = 0;
+				for (var i = 0; i < parsed.length; i++) {
+					var m = CROSS_MOVE_IDX[cIdx].indexOf('FRUBLD'.charAt(parsed[i][0]));
+					var p = parsed[i][2];
+					for (var j = 0; j < p; j++) {
+						flip = _crossFmv(flip, m);
+						perm = _crossPmv(perm, m);
+					}
+				}
+				var first = _crossOptSearcher.solve([perm, flip], 0, 9);
+				if (first) {
+					var optLen = first.length;
+					bestCand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(first, 'FRUBLD'), 'cross');
+					if (optLen > 0) {
+						var solCnt = 0;
+						_crossOptSearcher.solve([perm, flip], optLen, optLen, function (sol) {
+							solCnt++;
+							var cand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(sol, 'FRUBLD'), 'cross');
+							if (cand.score < bestCand.score) bestCand = cand;
+							return solCnt >= 48;
+						}, 40000);
+					}
+				}
+			}
+			if (!bestCand && typeof cross !== 'undefined' && typeof cross.solve === 'function') {
+				var allSols = cross.solve(parsed);
+				if (Array.isArray(allSols) && allSols.length >= 6) {
+					var fbToks = (allSols[cIdx] || []).map(function (t) { return String(t).trim(); }).filter(Boolean);
+					bestCand = polishAdvisorCandidate(baseRot, fbToks, 'cross');
+				}
+			}
+		} catch (e) {
+			return null;
+		}
+		if (!bestCand) return null;
+
+		var rot = bestCand.rot || '';
+		var bestToks = bestCand.toks;
+		var movesStr = (rot ? rot + ' ' : '') + bestToks.join(' ').replace(/\s+/g, ' ').trim();
+		var out = {
+			kind: 'cross',
+			crossIdx: cIdx,
+			urfdlbFaceIdx: urfdlbFaceIdx,
+			faceNameEn: CROSS_FACE_NAMES_EN[cIdx],
+			faceNameRu: CROSS_FACE_NAMES_RU[cIdx],
+			rotPrefix: rot,
+			moves: bestToks.slice(),
+			movesStr: movesStr.trim(),
+			len: bestToks.length
+		};
+		if (optCrossCacheSize > 400) { optCrossCache = {}; optCrossCacheSize = 0; }
+		optCrossCache[cacheKey] = out;
+		optCrossCacheSize++;
+		return out;
+	}
+
+	function ensureXCrossSolver() {
+		if (_xcInitDone) return !!_xcSearcher;
+		_xcInitDone = true;
+		if (!ensureCrossPrunTables()) return false;
+		try {
+			var edgeMove = mathlib.edgeMove, createPrun = mathlib.createPrun, getPruning = mathlib.getPruning;
+			var pmv = _crossPmv, fmv = _crossFmv;
 			var idxt = [[3,1,2,7,0,5,6,4],[0,1,6,2,4,5,7,3],[1,2,3,0,4,5,6,7],[0,5,1,3,4,6,2,7],[4,0,2,3,5,1,6,7],[0,1,2,3,7,4,5,6]];
 			var twstt = [[2,0,0,1,1,0,0,2],[0,0,1,2,0,0,2,1],[0,0,0,0,0,0,0,0],[0,1,2,0,0,2,1,0],[1,2,0,0,2,1,0,0],[0,0,0,0,0,0,0,0]];
 			_xcC1mv = []; _xcE1mv = [];
@@ -1742,9 +1965,21 @@
 			for (var o = 0; o < 4; o++) idxs.push([perm, flip, e1[o], c1[o], o]);
 			var multi = _xcSearcher.solveMulti(idxs, 0, 12);
 			if (!multi || !multi[0]) return null;
-			var sol = multi[0].map(function (mv) { return 'FRUBLD'.charAt(mv[0]) + " 2'".charAt(mv[1]); });
-			var rot = CROSS_ROT_PREFIX[cIdx] || '';
-			var movesStr = (rot ? rot + ' ' : '') + sol.join(' ').replace(/\s+/g, ' ').trim();
+			var optLen = multi[0].length;
+			var baseRot = CROSS_ROT_PREFIX[cIdx] || '';
+			var bestCand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(multi[0], 'FRUBLD'), 'cross');
+			if (optLen > 0) {
+				var solCnt = 0;
+				_xcSearcher.solveMulti(idxs, optLen, optLen, function (sol) {
+					solCnt++;
+					var cand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(sol, 'FRUBLD'), 'cross');
+					if (cand.score < bestCand.score) bestCand = cand;
+					return solCnt >= 32;
+				}, 60000);
+			}
+			var rot = bestCand.rot || '';
+			var bestToks = bestCand.toks;
+			var movesStr = (rot ? rot + ' ' : '') + bestToks.join(' ').replace(/\s+/g, ' ').trim();
 			var out = {
 				kind: 'xcross',
 				crossIdx: cIdx,
@@ -1752,9 +1987,9 @@
 				faceNameEn: CROSS_FACE_NAMES_EN[cIdx],
 				faceNameRu: CROSS_FACE_NAMES_RU[cIdx],
 				rotPrefix: rot,
-				moves: sol,
+				moves: bestToks.slice(),
 				movesStr: movesStr.trim(),
-				len: sol.length
+				len: bestToks.length
 			};
 			optXCrossCache[key] = out;
 			return out;
@@ -1814,7 +2049,10 @@
 		try {
 			var moves = cubeutil.parseScramble(String(scrambleStr).trim(), 'FRUBLD');
 			if (!moves || !moves.length) return null;
+			var solver = isEOCross ? _zzSolvCross : _zzSolvLine;
+			if (!solver.inited) solver.init();
 			var best = null;
+			var bestScore = Infinity;
 			for (var face = 0; face < 12; face++) {
 				var flip = 0, perm1 = 9 * 12 + 8, perm2 = 10 * 12 + 9;
 				for (var i = 0; i < moves.length; i++) {
@@ -1826,21 +2064,32 @@
 						perm2 = _zzPmv[m][perm2];
 					}
 				}
-				var sol = isEOCross
-					? _zzSolvCross.search([flip, perm1, perm2], 0)
-					: _zzSolvLine.search([flip, perm1], 0);
-				if (!sol) continue;
-				if (!best || sol.length < best.len) {
-					var toks = sol.map(function (mv) { return 'FRUBLD'.charAt(mv[0]) + " 2'".charAt(mv[1]); });
-					var rot = ZZ_ROT_IDX[face];
+				var state = isEOCross ? [flip, perm1, perm2] : [flip, perm1];
+				var maxD = best ? best.len : 14;
+				var first = solver.solv.solve(state, 0, maxD);
+				if (!first) continue;
+				var optLen = first.length;
+				var baseRot = ZZ_ROT_IDX[face];
+				var fBest = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(first, 'FRUBLD'), 'zz');
+				if (optLen > 0) {
+					var solCnt = 0;
+					solver.solv.solve(state, optLen, optLen, function (sol) {
+						solCnt++;
+						var cand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(sol, 'FRUBLD'), 'zz');
+						if (cand.score < fBest.score) fBest = cand;
+						return solCnt >= 48;
+					}, 35000);
+				}
+				if (!best || optLen < best.len || (optLen === best.len && fBest.score < bestScore)) {
+					bestScore = fBest.score;
 					best = {
 						kind: isEOCross ? 'eocross' : 'eoline',
 						faceNameEn: ZZ_FACE_STR[face],
 						faceNameRu: ZZ_FACE_STR[face],
-						rotPrefix: rot,
-						moves: toks,
-						movesStr: ((rot ? rot + ' ' : '') + toks.join(' ')).replace(/\s+/g, ' ').trim(),
-						len: toks.length
+						rotPrefix: fBest.rot,
+						moves: fBest.toks.slice(),
+						movesStr: ((fBest.rot ? fBest.rot + ' ' : '') + fBest.toks.join(' ')).replace(/\s+/g, ' ').trim(),
+						len: optLen
 					};
 				}
 			}
@@ -1909,7 +2158,10 @@
 		var key = String(scrambleStr).trim();
 		if (optRouxCache[key]) return optRouxCache[key];
 		try {
+			if (!_rxSolv.inited) _rxSolv.init();
 			var best = null;
+			var bestScore = Infinity;
+			var globalMaxL = 10;
 			for (var face = 0; face < 4; face++) {
 				var corn = [RX_SOLVED_CORN], edge = [RX_SOLVED_EDGE];
 				for (var ii = 1; ii < 4; ii++) {
@@ -1928,25 +2180,40 @@
 					}
 					mathlib.circle(solvOri, 0, 2, 3, 5);
 				}
-				var found = null;
-				for (var maxl = 1; maxl < 11 && !found; maxl++) {
+				for (var maxl = 0; maxl <= globalMaxL; maxl++) {
+					var foundAtDepth = false;
 					for (var s2 = 0; s2 < 4; s2++) {
-						var sol = _rxSolv.search([corn[s2], edge[s2]], maxl === 1 ? 0 : maxl, maxl);
-						if (sol) { found = { sol: sol, ori: (face % 2 === 0 ? (s2 + 2) % 4 : s2) }; break; }
+						var state = [corn[s2], edge[s2]];
+						var first = _rxSolv.solv.solve(state, maxl, maxl);
+						if (!first) continue;
+						foundAtDepth = true;
+						var ori = (face % 2 === 0 ? (s2 + 2) % 4 : s2);
+						var baseRot = [RX_ROT_BASE[face], RX_ROT_X[ori]].filter(Boolean).join(' ');
+						var fBest = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(first, 'URFDLB'), 'roux');
+						if (maxl > 0) {
+							var solCnt = 0;
+							_rxSolv.solv.solve(state, maxl, maxl, function (sol) {
+								solCnt++;
+								var cand = polishAdvisorCandidate(baseRot, mapSearcherSolTokens(sol, 'URFDLB'), 'roux');
+								if (cand.score < fBest.score) fBest = cand;
+								return solCnt >= 48;
+							}, 35000);
+						}
+						if (!best || maxl < best.len || (maxl === best.len && fBest.score < bestScore)) {
+							bestScore = fBest.score;
+							globalMaxL = maxl;
+							best = {
+								kind: 'fb',
+								faceNameEn: RX_FACE_STR[face],
+								faceNameRu: RX_FACE_STR[face],
+								rotPrefix: fBest.rot,
+								moves: fBest.toks.slice(),
+								movesStr: ((fBest.rot ? fBest.rot + ' ' : '') + fBest.toks.join(' ')).replace(/\s+/g, ' ').trim(),
+								len: maxl
+							};
+						}
 					}
-				}
-				if (found && (!best || found.sol.length < best.len)) {
-					var toks = found.sol.map(function (mv) { return 'URFDLB'.charAt(mv[0]) + " 2'".charAt(mv[1]); });
-					var rot = [RX_ROT_BASE[face], RX_ROT_X[found.ori]].filter(Boolean).join(' ');
-					best = {
-						kind: 'fb',
-						faceNameEn: RX_FACE_STR[face],
-						faceNameRu: RX_FACE_STR[face],
-						rotPrefix: rot,
-						moves: toks,
-						movesStr: ((rot ? rot + ' ' : '') + toks.join(' ')).replace(/\s+/g, ' ').trim(),
-						len: toks.length
-					};
+					if (foundAtDepth) break;
 				}
 			}
 			if (best) optRouxCache[key] = best;
@@ -7121,6 +7388,7 @@
 			solveOptimalXCross: solveOptimalXCross,
 			solveOptimalZZ: solveOptimalZZ,
 			solveOptimalRouxFB: solveOptimalRouxFB,
+			polishAdvisorCandidate: polishAdvisorCandidate,
 			detectZzVariant: detectZzVariant,
 			analyzeExtraMoves: analyzeExtraMoves,
 			formatExtraMovesText: formatExtraMovesText,

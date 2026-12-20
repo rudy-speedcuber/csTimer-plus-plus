@@ -1384,7 +1384,7 @@
 	}
 
 	var EXTENSION_PROP_KEYS = [
-		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
+		'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 		'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 		'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
 		'cstppAutoBackup',
@@ -1515,7 +1515,7 @@
 				var val = kernel.getProp(k);
 				if (val !== undefined) out[k] = val;
 			}
-			var srKeys = ['cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppPartScr', 'cstppInsTime', 'vrcMP'];
+			var srKeys = ['cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppPartScr', 'cstppErgoScr', 'cstppInsTime', 'vrcMP'];
 			for (var j = 0; j < srKeys.length; j++) {
 				var srk = 'sr_' + srKeys[j];
 				var srv = kernel.getProp(srk);
@@ -3595,6 +3595,331 @@
 		}
 	}
 
+	// =========================================================================
+	// Ergonomic 3x3 Move Scorer & WCA Random-State Ergonomic Scramble Solver
+	// =========================================================================
+	var ERGO_BASE_SCRAMBLE = {
+		U: [1.00, 1.35, 1.00],
+		R: [1.00, 1.35, 1.00],
+		L: [1.15, 1.55, 1.15],
+		F: [1.25, 1.95, 1.25],
+		D: [1.65, 2.15, 1.50],
+		B: [3.20, 4.10, 3.20],
+		Rw: [1.10, 1.58, 1.10],
+		Uw: [1.15, 1.68, 1.15],
+		Lw: [1.28, 1.78, 1.28],
+		Fw: [1.32, 2.02, 1.32],
+		Dw: [1.75, 2.30, 1.65],
+		Bw: [3.40, 4.30, 3.40]
+	};
+	var ERGO_BASE_SOLVE = {
+		U: [1.00, 1.35, 1.00],
+		R: [1.00, 1.35, 1.00],
+		L: [1.15, 1.55, 1.15],
+		F: [1.25, 1.90, 1.25],
+		D: [1.35, 1.80, 1.25],
+		B: [3.10, 4.00, 3.10],
+		Rw: [1.08, 1.55, 1.08],
+		Uw: [1.12, 1.65, 1.12],
+		Lw: [1.25, 1.75, 1.25],
+		Fw: [1.28, 1.98, 1.28],
+		Dw: [1.70, 2.25, 1.60],
+		Bw: [3.35, 4.25, 3.35]
+	};
+
+	function scoreMoveSequence(movesOrStr, profile) {
+		var toks = Array.isArray(movesOrStr)
+			? movesOrStr
+			: String(movesOrStr || '').trim().split(/\s+/);
+		var baseTbl = (profile === 'solve') ? ERGO_BASE_SOLVE : ERGO_BASE_SCRAMBLE;
+		var isSolve = (profile === 'solve');
+		var score = 0;
+		var len = 0;
+		var bCnt = 0;
+		var dCnt = 0;
+		var prevF = '';
+		var prev2F = '';
+		var prevMod = 0;
+
+		for (var i = 0; i < toks.length; i++) {
+			var raw = String(toks[i] || '').trim();
+			if (!raw) continue;
+			var isWide = raw.length >= 2 && raw.charAt(1) === 'w';
+			var f = isWide ? raw.slice(0, 2) : raw.charAt(0);
+			if (!baseTbl[f]) continue;
+			len++;
+			var suf = raw.slice(f.length);
+			var mod = suf === '' ? 0 : (suf === '2' ? 1 : 2);
+			if (f === 'B' || f === 'Bw') bCnt++;
+			if (f === 'D' || f === 'Dw') dCnt++;
+			score += baseTbl[f][mod];
+
+			if (prevF) {
+				var pair = prevF + '|' + f;
+				if (pair === 'F|B' || pair === 'B|F') score += 1.50;
+				else if (pair === 'B|D' || pair === 'D|B') score += 1.35;
+				else if (pair === 'F|D' || pair === 'D|F') score += (isSolve ? 0.35 : 0.55);
+				else if (pair === 'B|R' || pair === 'R|B' || pair === 'B|L' || pair === 'L|B') score += 0.55;
+				else if (pair === 'R|U' || pair === 'U|R') score -= 0.28;
+				else if (pair === 'L|U' || pair === 'U|L') score -= 0.22;
+				else if (pair === 'R|F' || pair === 'F|R') score -= 0.16;
+				else if (pair === 'L|F' || pair === 'F|L') score -= 0.12;
+				else if (pair === 'U|F' || pair === 'F|U') score -= 0.10;
+				else if (isSolve && (pair === 'R|D' || pair === 'D|R')) score -= 0.20;
+				else if (isSolve && (pair === 'L|D' || pair === 'D|L')) score -= 0.12;
+				else if (isSolve && (pair === 'Rw|U' || pair === 'U|Rw' || pair === 'Rw|R' || pair === 'R|Rw' || pair === 'Rw|F' || pair === 'F|Rw')) score -= 0.22;
+				else if (isSolve && (pair === 'Uw|R' || pair === 'R|Uw' || pair === 'Uw|L' || pair === 'L|Uw' || pair === 'Uw|F' || pair === 'F|Uw' || pair === 'Uw|U' || pair === 'U|Uw')) score -= 0.20;
+				else if (isSolve && (pair === 'Fw|R' || pair === 'R|Fw' || pair === 'Fw|U' || pair === 'U|Fw')) score -= 0.18;
+				else if (isSolve && (pair === 'Lw|U' || pair === 'U|Lw')) score -= 0.16;
+				else if ((prevF === 'B' && isWide) || (prevF.length === 2 && f === 'B')) score += 0.50;
+
+				if (prevMod === 1 && (prevF === 'F' || prevF === 'B' || prevF === 'D') && (f === 'B' || f === 'D')) {
+					score += 0.50;
+				}
+			}
+			if (prev2F === 'B' && f === 'B') score += 0.65;
+			prev2F = prevF;
+			prevF = f;
+			prevMod = mod;
+		}
+		return { score: score, len: len, bCnt: bCnt, dCnt: dCnt };
+	}
+
+	// Exact outer+rot / rot+outer -> wide move collapse map (verified on CubieCube: L' x' === x' L' === Rw', etc.)
+	var ROT_OUTER_WIDE_PAIR = {
+		'L|x': 'Rw', 'x|L': 'Rw',
+		"L'|x'": "Rw'", "x'|L'": "Rw'",
+		'L2|x2': 'Rw2', 'x2|L2': 'Rw2',
+		'D|y': 'Uw', 'y|D': 'Uw',
+		"D'|y'": "Uw'", "y'|D'": "Uw'",
+		'D2|y2': 'Uw2', 'y2|D2': 'Uw2',
+		'B|z': 'Fw', 'z|B': 'Fw',
+		"B'|z'": "Fw'", "z'|B'": "Fw'",
+		'B2|z2': 'Fw2', 'z2|B2': 'Fw2'
+	};
+
+	function collapseMoveRotations(movesOrStr) {
+		var isArr = Array.isArray(movesOrStr);
+		var toks = isArr ? movesOrStr.slice() : String(movesOrStr || '').trim().split(/\s+/).filter(Boolean);
+		var out = [];
+		for (var i = 0; i < toks.length; i++) {
+			if (i + 1 < toks.length) {
+				var wide = ROT_OUTER_WIDE_PAIR[toks[i] + '|' + toks[i + 1]];
+				if (wide) {
+					out.push(wide);
+					i++;
+					continue;
+				}
+			}
+			out.push(toks[i]);
+		}
+		return isArr ? out : out.join(' ');
+	}
+
+	var _ergoMin2PhaseSearcher = null;
+	var _ergoReentryGuard = false;
+	var PURE_333_SCR_RE = /^[URFDLB][2']?(?:\s+[URFDLB][2']?){7,29}$/;
+
+	function applyOuterMovesToCubie(scrStr) {
+		var CC = mathlib.CubieCube;
+		var c = new CC();
+		c.ori = 0;
+		var parts = String(scrStr || '').trim().split(/\s+/);
+		for (var i = 0; i < parts.length; i++) {
+			if (parts[i]) c.selfMoveStr(parts[i], false);
+		}
+		return c;
+	}
+
+	function ensureErgoSearcher() {
+		if (_ergoMin2PhaseSearcher) return _ergoMin2PhaseSearcher;
+		if (typeof min2phase === 'undefined' || !min2phase.Search) return null;
+		var s = new min2phase.Search();
+		var origSolToStr = min2phase.Search.prototype.solutionToString;
+		var origInitP2Pre = min2phase.Search.prototype.initPhase2Pre;
+		s.solutionToString = function () {
+			var res = origSolToStr.call(this);
+			if (this._ergoHook && res && res.indexOf('Error') !== 0) {
+				this._ergoHook(res);
+				if (this._ergoMaxDepth) {
+					this.sol = Math.max(this.sol, this._ergoMaxDepth + 1);
+				}
+			}
+			return res;
+		};
+		if (typeof origInitP2Pre === 'function') {
+			s.initPhase2Pre = function () {
+				if (this._ergoDeadline && (this.probe & 31) === 0 && Date.now() >= this._ergoDeadline) {
+					this.probe = this.probeMax;
+					return 0;
+				}
+				return origInitP2Pre.call(this);
+			};
+		}
+		_ergoMin2PhaseSearcher = s;
+		return s;
+	}
+
+	function optimize3x3Scramble(origScr, opts) {
+		var rawStr = typeof origScr === 'string' ? origScr : String(origScr || '');
+		var trimmedRaw = rawStr.trim();
+		var hasNewline = /[\r\n]/.test(trimmedRaw);
+		var cleanOrig = trimmedRaw.replace(/\s+/g, ' ');
+		var origMet = scoreMoveSequence(cleanOrig, 'scramble');
+		if (!cleanOrig || hasNewline || !PURE_333_SCR_RE.test(cleanOrig) ||
+			typeof mathlib === 'undefined' || !mathlib.CubieCube) {
+			return { scramble: rawStr, origMetrics: origMet, bestMetrics: origMet, candidatesTried: 1 };
+		}
+		var searcher = ensureErgoSearcher();
+		if (!searcher) {
+			return { scramble: rawStr, origMetrics: origMet, bestMetrics: origMet, candidatesTried: 1 };
+		}
+		try {
+			var budgetMs = (opts && typeof opts.budgetMs === 'number') ? opts.budgetMs : 36;
+			var maxDepth = (opts && typeof opts.maxDepth === 'number') ? opts.maxDepth : 22;
+			var t0 = Date.now();
+			var targetCC = applyOuterMovesToCubie(cleanOrig);
+			var origFace = targetCC.toFaceCube();
+
+			var bestScr = cleanOrig;
+			var bestMet = origMet;
+			var bestObj = origMet.score + Math.max(0, origMet.len - 21) * 0.8;
+			var seen = {};
+			seen[cleanOrig] = 1;
+			var tried = 1;
+			var hits = 0;
+
+			searcher._ergoMaxDepth = maxDepth;
+			searcher._ergoDeadline = t0 + budgetMs;
+			searcher._ergoHook = function (raw) {
+				var cand = String(raw || '').replace(/\s+/g, ' ').trim();
+				if (!cand || seen[cand]) return;
+				seen[cand] = 1;
+				tried++;
+				hits++;
+				var m = scoreMoveSequence(cand, 'scramble');
+				if (m.len < 8 || m.len > maxDepth) return;
+				var obj = m.score + Math.max(0, m.len - 21) * 0.8;
+				if (obj < bestObj) {
+					bestObj = obj;
+					bestMet = m;
+					bestScr = cand;
+				}
+				if (hits >= 250 || Date.now() >= searcher._ergoDeadline || (m.bCnt === 0 && m.dCnt <= 1 && m.len <= 21)) {
+					searcher.probe = searcher.probeMax;
+				}
+			};
+
+			searcher.solution(origFace, maxDepth, 2500, 1200, 2);
+			searcher._ergoHook = null;
+			searcher._ergoDeadline = 0;
+
+			// 100% mathematical guarantee: final scramble reaches the EXACT same WCA cube state!
+			if (bestScr !== cleanOrig) {
+				var chkCC = applyOuterMovesToCubie(bestScr);
+				if (!chkCC.isEqual(targetCC)) {
+					return { scramble: cleanOrig, origMetrics: origMet, bestMetrics: origMet, candidatesTried: tried };
+				}
+			}
+			return { scramble: bestScr, origMetrics: origMet, bestMetrics: bestMet, candidatesTried: tried };
+		} catch (e) {
+			try { searcher._ergoHook = null; searcher._ergoDeadline = 0; } catch (e2) {}
+			return { scramble: cleanOrig, origMetrics: origMet, bestMetrics: origMet, candidatesTried: 1 };
+		}
+	}
+
+	function isErgoScrambleEnabled() {
+		return !!(typeof kernel !== 'undefined' && kernel.getProp && kernel.getProp('cstppErgoScr', false));
+	}
+
+	function installErgonomicScrambleSolver() {
+		if (CSTPP._ergoScrInstalled) return;
+		CSTPP._ergoScrInstalled = true;
+
+		if (typeof kernel !== 'undefined' && typeof kernel.regProp === 'function') {
+			registerOptionHelp(
+				'cstppErgoScr',
+				L('Ergonomic 3x3 scrambles', 'Эргономичные скрамблы 3×3', 'Mezclas ergonómicas 3×3', 'エルゴノミック3×3スクランブル'),
+				L(
+					'Keeps the exact WCA random-state cube distribution while picking a more fingertrick-friendly 3×3 scramble sequence with far fewer awkward B / D moves (also applies to csTimer++ 3×3 trainers).',
+					'Сохраняет 100% честное WCA random-state распределение состояний куба, но выбирает более удобную для рук последовательность ходов 3×3 с минимумом неудобных B / D (работает и для 3×3 тренажёров csTimer++).',
+					'Mantiene la distribución aleatoria oficial WCA mientras elige una secuencia 3×3 más cómoda para los dedos con muchos menos giros incómodos B / D (también en entrenadores 3×3 de csTimer++).',
+					'WCAの完全なランダム状態分布を維持したまま、不自然なB / D手を大幅に減らした回しやすい3×3スクランブル手順を選びます（csTimer++の3×3トレーナーにも適用）。'
+				)
+			);
+			kernel.regProp(
+				'scramble',
+				'cstppErgoScr',
+				0,
+				L('Ergonomic 3x3 scrambles (fewer B / D moves)', 'Эргономичные скрамблы 3×3 (меньше B / D ходов)', 'Mezclas ergonómicas 3×3 (menos B / D)', 'エルゴノミック3×3スクランブル（B / D削減）'),
+				[false],
+				1
+			);
+		}
+
+		// 1) Hook csTimerWorker.getScramble for WCA 3x3 & 3x3 OH (worker-generated random-state)
+		if (typeof csTimerWorker !== 'undefined' && csTimerWorker && typeof csTimerWorker.getScramble === 'function' && !csTimerWorker._cstppErgoWrapped) {
+			csTimerWorker._cstppErgoWrapped = true;
+			var origWorkerGetScr = csTimerWorker.getScramble;
+			csTimerWorker.getScramble = function (args, callback) {
+				var sType = args && args[0];
+				if ((sType === '333' || sType === '333oh') && isErgoScrambleEnabled() && typeof callback === 'function') {
+					return origWorkerGetScr.call(this, args, function (scr) {
+						if (!_ergoReentryGuard && typeof scr === 'string' && PURE_333_SCR_RE.test(scr.trim())) {
+							_ergoReentryGuard = true;
+							try { scr = optimize3x3Scramble(scr).scramble; } finally { _ergoReentryGuard = false; }
+						}
+						return callback(scr);
+					});
+				}
+				return origWorkerGetScr.apply(this, arguments);
+			};
+		}
+
+		// 2) Hook scramble_333.getRandomScramble & scrMgr.scramblers['333'] (covers non-worker fallback & csTimer++ trainers)
+		if (typeof scramble_333 !== 'undefined' && scramble_333 && typeof scramble_333.getRandomScramble === 'function' && !scramble_333._cstppErgoWrapped) {
+			scramble_333._cstppErgoWrapped = true;
+			var origGetRnd333 = scramble_333.getRandomScramble;
+			var wrappedGetRnd333 = function () {
+				var scr = origGetRnd333.apply(this, arguments);
+				if (!_ergoReentryGuard && isErgoScrambleEnabled() && typeof scr === 'string' && PURE_333_SCR_RE.test(scr.trim())) {
+					_ergoReentryGuard = true;
+					try { scr = optimize3x3Scramble(scr).scramble; } finally { _ergoReentryGuard = false; }
+				}
+				return scr;
+			};
+			scramble_333.getRandomScramble = wrappedGetRnd333;
+			if (typeof scrMgr !== 'undefined' && scrMgr.scramblers && scrMgr.scramblers['333'] === origGetRnd333) {
+				scrMgr.scramblers['333'] = wrappedGetRnd333;
+			}
+		}
+
+		// 3) Clear stale cached 3x3/333oh scrambles when toggling cstppErgoScr so next scramble applies immediately
+		if (typeof kernel !== 'undefined' && typeof kernel.regListener === 'function') {
+			kernel.regListener('cstppErgoScrCache', 'property', function (sig, val) {
+				if (val && val[0] === 'cstppErgoScr') {
+					try {
+						var rawC = localStorage['cachedScr'];
+						if (rawC) {
+							var obj = JSON.parse(rawC);
+							if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+								var dirty = false;
+								for (var ck in obj) {
+									if (Object.prototype.hasOwnProperty.call(obj, ck) &&
+										(ck.indexOf('["333",') === 0 || ck.indexOf('["333oh",') === 0)) {
+										delete obj[ck];
+										dirty = true;
+									}
+								}
+								if (dirty) localStorage['cachedScr'] = JSON.stringify(obj);
+							}
+						}
+					} catch (e) {}
+				}
+			});
+		}
+	}
+
 	function flushReady() {
 		if (csTimerReady) return;
 		csTimerReady = true;
@@ -3603,6 +3928,7 @@
 		installGlobalMethodAndTagsProps();
 		installInspectionTracker();
 		installNativeScrambleView();
+		installErgonomicScrambleSolver();
 		installSmartScrHinterFix();
 		installGyroExportImportHook();
 		installCubeBatteryTracker();
@@ -3619,7 +3945,13 @@
 
 	var CSTPP = {
 		_initialized: true,
-		version: '1.4.1',
+		version: '1.5.0',
+		ergonomics: {
+			scoreMoveSequence: scoreMoveSequence,
+			collapseMoveRotations: collapseMoveRotations,
+			optimize3x3Scramble: optimize3x3Scramble,
+			isErgoScrambleEnabled: isErgoScrambleEnabled
+		},
 		backups: {
 			create: createBackupSnapshot,
 			list: listBackupSnapshots,

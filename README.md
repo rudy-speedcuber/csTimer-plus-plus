@@ -12,7 +12,7 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
 
 ## Download & Install
 
-**[Download latest release (`csTimer++-v1.4.1.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
+**[Download latest release (`csTimer++-v1.5.0.zip`)](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)**
 
 ### Desktop (Chrome / Edge / Brave)
 1. Download `csTimer++-vX.Y.Z.zip` from **[Releases](https://github.com/rudy-speedcuber/csTimer-plus-plus/releases/latest)** and extract it into a permanent folder (e.g. `C:\csTimer++`).
@@ -41,10 +41,11 @@ Supports **English, Russian, Spanish, and Japanese** (`EN / RU / ES / JA`).
   - Smooth offline 3D WebGL cube with live gyroscope tracking, battery toolbar popup, quick `Reset Gyro` / `Reset State` gestures, optional scramble audio cues, and **Gyroscope Stackmat Simulation** (arm on table, lift to start, drop to stop, optional WCA `+2`).
 - **3D Auto-Reconstruction & Interactive Editor**
   - Automatic 3D replay (with continuous recorded gyro or smooth inferred rotations) supporting **CFOP, Roux, ZZ, ZB, and Beginner's** methods.
-  - Visual **Recog + Exec** timeline with TPS curve, Optimal Cross / X-Cross / FB / ZZ Advisors, **Mini-Coach Insights**, and an interactive **Recon Editor** (click rotations to auto-adjust following moves, Undo/Redo, and smart auto-fix suggestions).
+  - Visual **Recog + Exec** timeline with TPS curve, ergonomic Optimal Cross / X-Cross / FB / ZZ Advisors (auto-picked inspection rotations & wide moves), **Mini-Coach Insights**, and an interactive **Recon Editor** (click rotations to auto-adjust following moves, Undo/Redo, and smart auto-fix suggestions).
   - Share solves with **Open in CubeDB**, **Open in Ao1K**, **Copy Text** (Discord / Telegram), and **offline PNG & animated GIF export**.
-- **Built-in Trainers (`csTimer++` Scramble Category)**
+- **Built-in Trainers & Ergonomic 3×3 Scrambles**
   - 12 color-neutral auto-stop trainers right under `Input`: **Cross, X-Cross, XX-Cross, F2L** (CFOP), **EOLine, EOCross, ZZ F2L** (ZZ), **First Block, F2B, Second Block** (Roux), plus **Daisy** & **First Layer** (Beginner's).
+  - Optional **Ergonomic 3×3 Scrambles** (Options → Scramble): keeps the exact WCA random-state cube distribution while choosing fingertrick-friendly sequences with far fewer awkward `B` / `D` moves.
 - **Enhanced Stats, Tools & Virtual Cube**
   - Canonical **STM**, **Fluency %**, real pre-solve **inspection time**, custom inspection duration, automatic skip/X-Cross/Optimal Cross tagging, **Algorithm Statistics** (OLL/PLL/CMLL/COLL/ZBLL), and a customizable **Tools** menu.
   - Full **Virtual Cube Keybind Editor** with physical key remapping (EN/RU), wide moves, `Space` binding, and saved presets.

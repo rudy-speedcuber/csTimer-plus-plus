@@ -190,7 +190,7 @@ function createCsTimerEnv(langFile, opts) {
 
 	const winListeners = {};
 	const ctx = {
-		console, Math, Date, Array, Object, Number, String, RegExp, JSON,
+		console, Date, Array, Object, Number, String, RegExp, JSON,
 		parseInt, parseFloat, isNaN, isFinite, Set, Map, Promise, DataView, ArrayBuffer, Uint8Array, Uint32Array, Int32Array,
 		setTimeout: (fn) => { fn(); return 1; },
 		clearTimeout: () => {},
@@ -283,6 +283,7 @@ function createCsTimerEnv(langFile, opts) {
 		isCurTrainScramble: () => false,
 		regTool: (id, name, fn) => { regTools[id] = { name, fn }; }
 	};
+	ctx._realCross = ctx.cross;
 	ctx.cross = {
 		solve: () => [
 			['F', "R'", 'D', 'L2'],
@@ -2252,7 +2253,9 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		const scr35 = envEn.ctx.scramble_333.genFacelet(inv35.toFaceCube());
 
 		const recCfop = recApi.reconstructSolve(scr35, raw35, 1800, null, 'cfop');
-		assert(recCfop.optCross && recCfop.optCross.len > 0 && recCfop.optCross.movesStr.length > 0, 'Optimal Cross Advisor returned optimal solution');
+		assert(recCfop.optCross && recCfop.optCross.kind === 'cross' && recCfop.optCross.len === 0, 'Optimal Cross Advisor accurately returns 0 moves for already-solved T-perm cross');
+		const realScrCross35 = recApi.solveOptimalCross("R U' F2 D B2 L2 U R2 D' F' R B' U2 L' D2", 3);
+		assert(realScrCross35 && realScrCross35.len > 0 && realScrCross35.movesStr.length > 0, 'Optimal Cross Advisor returned optimal solution for real scramble');
 		assert.strictEqual(recCfop.pauses, undefined, 'Pause extractor removed from autorecon');
 
 		const recRoux = recApi.reconstructSolve(scr35, raw35, 1800, null, 'roux');
@@ -2794,7 +2797,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 	// 45. Native csTimer [?] help button registered for ALL 20 extension options (both EN and RU)
 	try {
 		const expectedKeys = [
-			'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr',
+			'cstppMethod', 'cstppAutoTag', 'cstppInspInTime', 'cstppExpGyro', 'cstppPartScr', 'cstppErgoScr',
 			'cstppInsTime', 'cstppMultiImg', 'cstppMbldStop', 'cstppMbldAlerts',
 			'cstppBldSilent', 'cstppRecAlerts', 'cstppRecSound',
 			'cstppAutoBackup', 'cstppBackupsBtn', 'cstppToolsManage',
@@ -2852,9 +2855,10 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		// Re-running must NOT duplicate Optimal Cross
 		assert.strictEqual(env46.ctx.__CSTIMER_PP__.plus.tryAutoTagLatestSolve(optScr), false, 'Does not duplicate Optimal Cross');
 
-		// Suboptimal 6-move cross (e.g. D' R' F' with extra R U R' U' before finishing cross) -> must NOT get Optimal Cross
-		assert.strictEqual(env46.ctx.__CSTIMER_PP__.recons.isOptimalCrossSolve(optScr, optRaw, 3), true, '3 <= 3 is optimal');
-		assert.strictEqual(env46.ctx.__CSTIMER_PP__.recons.isOptimalCrossSolve(optScr, optRaw, 6), false, '6 > 3 is NOT optimal');
+		// Exact optimal check: for scramble F R D, U-cross (face 0) is optimal in 2 moves (R' F'), so 2 is optimal and 3 or 6 is NOT optimal
+		assert.strictEqual(env46.ctx.__CSTIMER_PP__.recons.isOptimalCrossSolve(optScr, optRaw, 2), true, '2 <= 2 is optimal');
+		assert.strictEqual(env46.ctx.__CSTIMER_PP__.recons.isOptimalCrossSolve(optScr, optRaw, 3), false, '3 > 2 is NOT optimal');
+		assert.strictEqual(env46.ctx.__CSTIMER_PP__.recons.isOptimalCrossSolve(optScr, optRaw, 6), false, '6 > 2 is NOT optimal');
 
 		passed++;
 		console.log('  [PASS] Auto-tag "Optimal Cross" accurately tags optimal cross solves without duplicates or false positives');
@@ -3890,7 +3894,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 					lastError: null,
 					sendMessage: (msg, cb) => {
 						if (msg.type === 'get_active_battery') {
-							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.4.1', theme: theme59 });
+							cb({ tabId: 7, onCsTimer: true, connected: false, level: null, name: '', isRu: false, version: '1.5.0', theme: theme59 });
 						}
 					},
 					onMessage: { addListener: () => {} }
@@ -3905,7 +3909,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert.strictEqual(popCtx.document.body.classList.contains('flat'), true, 'Popup flatUi synced');
 		assert.strictEqual(pEls['actions-idle'].classList.contains('hidden'), false, 'Disconnected actions shown');
 		assert.strictEqual(pEls['actions-connected'].classList.contains('hidden'), true, 'Connected actions hidden');
-		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.4.1', 'Popup displays version v1.4.1');
+		assert.strictEqual(pEls['ext-ver'].textContent, 'v1.5.0', 'Popup displays version v1.5.0');
 
 		passed++;
 		console.log('  [PASS] Extension popup: csTimer theme sync, disconnected view on csTimer & flat UI mode');
@@ -4738,8 +4742,8 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 
 		assert.strictEqual(ppEs.getLocale(), 'es', 'es-es resolves to locale "es"');
 		assert.strictEqual(ppJa.getLocale(), 'ja', 'ja-jp resolves to locale "ja"');
-		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 26, 'All 26 option helps registered in ES');
-		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 26, 'All 26 option helps registered in JA');
+		assert.strictEqual(Object.keys(ppEs.getOptionHelpRegistry()).length, 27, 'All 27 option helps registered in ES');
+		assert.strictEqual(Object.keys(ppJa.getOptionHelpRegistry()).length, 27, 'All 27 option helps registered in JA');
 		assert(/Método|inspección|giroscopio/i.test(ppEs.getOptionHelpRegistry().cstppMethod.text), 'ES option help translated into Spanish');
 		assert(/解法|リコンストラクション/.test(ppJa.getOptionHelpRegistry().cstppMethod.text), 'JA option help translated into Japanese');
 
@@ -4785,7 +4789,7 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		assert(insJa[1].text.includes('判断時間が最長'), 'JA insight localized');
 
 		passed++;
-		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (26/26 options) verified');
+		console.log('  [PASS] Ao1K.com export URL, Mini-Coach Solve Insights & ES/JA localization (27/27 options) verified');
 	} catch (err) {
 		console.error('  [FAIL] Ao1K / Insights / ES+JA localization test');
 		console.error(err);
@@ -5681,6 +5685,194 @@ test('Offline csTimer+ features (3-5): Partial Scrambles, MBLD auto-stop/alerts,
 		console.log('  [PASS] v1.4.0: Timeline W/Y Cross + all stages, Recon Edit Smart Auto-Fix (step & full-text) & cstpp scrType reload persistence');
 	} catch (err) {
 		console.error('  [FAIL] v1.4.0 features test');
+		console.error(err);
+		process.exitCode = 1;
+	}
+
+	// 82. Ergonomic 3x3 Scramble Solver (exact WCA random-state preservation) & Ergonomic Optimal Advisors (Cross, X-Cross, ZZ, Roux FB)
+	try {
+		const c82 = envEn.ctx;
+		const p82 = c82.__CSTIMER_PP__;
+		const ergo = p82.ergonomics;
+		const CC82 = c82.mathlib.CubieCube;
+		assert(ergo && typeof ergo.scoreMoveSequence === 'function' && typeof ergo.optimize3x3Scramble === 'function', 'CSTPP.ergonomics API exposed');
+		assert.strictEqual(c82.kernel.getProp('cstppErgoScr'), false, 'cstppErgoScr defaults to false (opt-in)');
+
+		// A) Scorer sanity: R/U triggers score much better than B/D/F-heavy sequences
+		const goodSc = ergo.scoreMoveSequence("R U R' U'", 'scramble');
+		const badSc = ergo.scoreMoveSequence("B2 D B' F' B2", 'scramble');
+		assert(goodSc.score < badSc.score * 0.5, `R/U sequence (${goodSc.score}) should score far better than B/D/F sequence (${badSc.score})`);
+		assert.strictEqual(badSc.bCnt, 3, 'Counts B moves accurately');
+		assert.strictEqual(badSc.dCnt, 1, 'Counts D moves accurately');
+		assert.strictEqual(badSc.len, 5, 'Counts total moves accurately');
+
+		// B) Exact WCA random-state preservation & B-move / score improvement across 10 real 3x3 scrambles
+		function applyStrToCC(str) {
+			const cc = new CC82();
+			cc.ori = 0;
+			const toks = String(str || '').trim().split(/\s+/);
+			for (let i = 0; i < toks.length; i++) if (toks[i]) cc.selfMoveStr(toks[i], false);
+			return cc;
+		}
+		const testScrambles = [
+			"B2 D' B' F2 L' B2 U2 D' B R2 F' B D2 L2 B' U' R2 B D' L",
+			"U2 B' D2 F' B R2 B2 D' L' B' U F2 D2 B R' U2 L2 F' D B'",
+			"R2 B' U2 F2 D' B2 L' D B' R F' U2 B2 D' L2 F R' B D2 U'",
+			"B' L2 B2 D F' B' R2 U' B2 D2 L F2 B' R' U2 D B' L2 F' D",
+			"D2 B' R2 F' U2 B2 L' D' B F2 U R2 B' D2 L2 F' B U' R B2",
+			"F2 B' D' L2 B2 U' R2 F B' D2 L' U2 B R' F' D B2 L2 U' F",
+			"L' B2 D2 F' B U2 R2 D' B' L2 F2 U R' B2 D' F' L U2 B D'",
+			"B2 U' F2 D B' L2 R2 D' B2 F' U2 L' B D2 R' F2 U B' L' D",
+			"R' B2 D' B' F2 L2 U2 D' B R2 F' U L' B2 D2 F' R U2 B' D",
+			"D' B' F2 R2 B2 U' L2 D B' F' R' U2 B2 L D2 F' U' R2 B D'"
+		];
+		let origBTot = 0, optBTot = 0, origScoreTot = 0, optScoreTot = 0;
+		for (let i = 0; i < testScrambles.length; i++) {
+			const orig = testScrambles[i];
+			const resOpt = ergo.optimize3x3Scramble(orig);
+			const opt = resOpt.scramble;
+			assert(typeof opt === 'string' && opt.length > 0, `Scramble #${i} produced non-empty output`);
+			assert(/^[URFDLB][2']?(\s+[URFDLB][2']?)*$/.test(opt), `Scramble #${i} is pure outer-move 3x3 notation: ${opt}`);
+			assert(opt.split(/\s+/).length <= 22, `Scramble #${i} length <= 22 moves: ${opt}`);
+			const ccOrig = applyStrToCC(orig);
+			const ccOpt = applyStrToCC(opt);
+			assert(ccOrig.isEqual(ccOpt), `Scramble #${i} preserves 100% exact WCA cube state!\norig=${orig}\nopt=${opt}`);
+			const sOrig = ergo.scoreMoveSequence(orig, 'scramble');
+			const sOpt = ergo.scoreMoveSequence(opt, 'scramble');
+			assert(sOpt.score <= sOrig.score + 1e-9, `Scramble #${i} score never regresses (${sOpt.score} vs ${sOrig.score})`);
+			origBTot += sOrig.bCnt;
+			optBTot += sOpt.bCnt;
+			origScoreTot += sOrig.score;
+			optScoreTot += sOpt.score;
+		}
+		assert(optBTot < origBTot, `Ergonomic scrambler reduces B moves (${optBTot} < ${origBTot})`);
+		assert(optScoreTot < origScoreTot, `Ergonomic scrambler lowers total ergonomics score (${optScoreTot.toFixed(1)} < ${origScoreTot.toFixed(1)})`);
+
+		// C) Safety guards: non-3x3 / wide / multi-line strings pass through untouched
+		assert.strictEqual(ergo.optimize3x3Scramble("R U R' Rw2 Uw'").scramble, "R U R' Rw2 Uw'", 'Wide-move scramble untouched');
+		assert.strictEqual(ergo.optimize3x3Scramble("1) R U R'\n2) L D L'").scramble, "1) R U R'\n2) L D L'", 'Multi-line scramble untouched');
+		assert.strictEqual(ergo.optimize3x3Scramble('WORKER_FALLBACK').scramble, 'WORKER_FALLBACK', 'Non-scramble token untouched');
+
+		// D) Worker & scramble_333 hook respects cstppErgoScr toggle and skips 333fm / 333ni
+		const bHeavy = testScrambles[0];
+		const env82Hook = createCsTimerEnv('lang/en-us.js', {
+			preInit: (c) => {
+				c.csTimerWorker = {
+					getScramble: (args, cb) => {
+						cb(bHeavy);
+						return 101;
+					}
+				};
+			}
+		});
+		let gotOff = null, got333 = null, gotOh = null, gotFm = null, gotNi = null;
+		env82Hook.ctx.csTimerWorker.getScramble(['333', 0, 0], (s) => { gotOff = s; });
+		assert.strictEqual(gotOff, bHeavy, 'When cstppErgoScr=false, worker 333 scramble is unmodified');
+
+		env82Hook.ctx.localStorage['cachedScr'] = JSON.stringify({
+			'["333",0,null,0]': bHeavy,
+			'["333oh",0,null,0]': bHeavy,
+			'["444wca",40,null]': '444_KEEP'
+		});
+		env82Hook.ctx.kernel.setProp('cstppErgoScr', true);
+		env82Hook.ctx.kernel.pushSignal('property', ['cstppErgoScr', true, 'modify']);
+		const postCache82 = JSON.parse(env82Hook.ctx.localStorage['cachedScr']);
+		assert(!('["333",0,null,0]' in postCache82) && !('["333oh",0,null,0]' in postCache82), 'Toggling cstppErgoScr clears stale 333/333oh cachedScr entries');
+		assert.strictEqual(postCache82['["444wca",40,null]'], '444_KEEP', 'Unrelated cachedScr entries (444wca) preserved');
+		env82Hook.ctx.csTimerWorker.getScramble(['333', 0, 0], (s) => { got333 = s; });
+		env82Hook.ctx.csTimerWorker.getScramble(['333oh', 0, 0], (s) => { gotOh = s; });
+		env82Hook.ctx.csTimerWorker.getScramble(['333fm', 0, 0], (s) => { gotFm = s; });
+		env82Hook.ctx.csTimerWorker.getScramble(['333ni', 0, 0], (s) => { gotNi = s; });
+		assert(applyStrToCC(bHeavy).isEqual(applyStrToCC(got333)), 'Hooked 333 worker output preserves exact cube state');
+		assert(ergo.scoreMoveSequence(got333, 'scramble').score < ergo.scoreMoveSequence(bHeavy, 'scramble').score, 'Hooked 333 worker output improves ergonomics');
+		assert(applyStrToCC(bHeavy).isEqual(applyStrToCC(gotOh)), 'Hooked 333oh worker output preserves exact cube state');
+		assert.strictEqual(gotFm, bHeavy, '333fm (FMC) is NEVER modified by cstppErgoScr');
+		assert.strictEqual(gotNi, bHeavy, '333ni (3BLD) is NEVER modified by cstppErgoScr');
+
+		const randErgo = env82Hook.ctx.scramble_333.getRandomScramble();
+		assert(/^[URFDLB][2']?(\s+[URFDLB][2']?)*$/.test(randErgo.trim()), 'Hooked scramble_333.getRandomScramble returns valid 3x3 scramble');
+
+		// E) Ergonomic Optimal Advisors: exact optimal move count preserved + valid solved state + improved/equal ergonomics
+		const rec82 = p82.recons;
+		let vanCrossScore = 0, ergoCrossScore = 0;
+		for (let i = 0; i < 6; i++) {
+			const scr = testScrambles[i];
+			const parsed = c82.cubeutil.parseScramble(scr, 'FRUBLD');
+			const vanillaD = c82._realCross.solve(parsed)[0].map((t) => String(t).trim()).filter(Boolean);
+			const optC = rec82.solveOptimalCross(scr, 3); // D face
+			assert(optC && optC.len === vanillaD.length, `Optimal Cross #${i} exact optimal length (${optC && optC.len} === ${vanillaD.length})`);
+			const ccC = applyStrToCC(scr + ' ' + optC.movesStr);
+			assert(c82.cubeutil.getProgress(ccC, 'cfop') <= 5, `Optimal Cross #${i} actually solves D-cross: ${optC.movesStr}`);
+			const sVan = ergo.scoreMoveSequence(vanillaD, 'solve').score;
+			const sOpt = ergo.scoreMoveSequence(optC.moves, 'solve').score;
+			assert(sOpt <= sVan + 1e-9, `Optimal Cross #${i} ergonomics (${sOpt}) <= vanilla (${sVan})`);
+			vanCrossScore += sVan;
+			ergoCrossScore += sOpt;
+		}
+		assert(ergoCrossScore <= vanCrossScore, `Aggregate ergonomic Cross score (${ergoCrossScore.toFixed(1)}) <= vanilla (${vanCrossScore.toFixed(1)})`);
+
+		// Verify X-Cross, ZZ EOLine, ZZ EOCross, Roux FB produce valid solved states on testScrambles[0]
+		const s0 = testScrambles[0];
+		const optXC82 = rec82.solveOptimalXCross(s0, 3);
+		assert(optXC82 && optXC82.len >= 1 && optXC82.len <= 12, 'Ergonomic Optimal X-Cross returned valid solution');
+		assert(c82.cubeutil.getProgress(applyStrToCC(s0 + ' ' + optXC82.movesStr), 'cfop') <= 4, `Optimal X-Cross solves Cross+1 pair: ${optXC82.movesStr}`);
+
+		const optEOL82 = rec82.solveOptimalZZ(s0, false);
+		assert(optEOL82 && optEOL82.len >= 1, 'Ergonomic Optimal ZZ EOLine returned valid solution');
+		assert(c82.cubeutil.getProgress(applyStrToCC(s0 + ' ' + optEOL82.movesStr), 'zzline') <= 3, `Optimal ZZ EOLine solves EO+Line: ${optEOL82.movesStr}`);
+
+		const optEOC82 = rec82.solveOptimalZZ(s0, true);
+		assert(optEOC82 && optEOC82.len >= optEOL82.len, 'Ergonomic Optimal ZZ EOCross returned valid solution');
+		assert(c82.cubeutil.getProgress(applyStrToCC(s0 + ' ' + optEOC82.movesStr), 'zz') <= 5, `Optimal ZZ EOCross solves EOCross: ${optEOC82.movesStr}`);
+
+		const optFB82 = rec82.solveOptimalRouxFB(s0);
+		assert(optFB82 && optFB82.len >= 1 && optFB82.len <= 10, 'Ergonomic Optimal Roux FB returned valid solution');
+		assert(c82.cubeutil.getProgress(applyStrToCC(s0 + ' ' + optFB82.movesStr), 'roux') <= 3, `Optimal Roux FB solves First Block: ${optFB82.movesStr}`);
+
+		// F) Inspection rotation picker (y / y' / y2) & wide-move rewrites (L' x' -> Rw', D B' -> Uw R', etc.)
+		assert.strictEqual(ergo.collapseMoveRotations("L' x' U R D y"), "Rw' U R Uw", 'collapseMoveRotations collapses L\' x\' -> Rw\' & D y -> Uw');
+		assert.strictEqual(ergo.collapseMoveRotations("x' L' F z' B'"), "Rw' F Fw'", 'collapseMoveRotations collapses x\' L\' -> Rw\' & z\' B\' -> Fw\'');
+
+		// Screenshot regression: z2 B' D' F' B2 (3 B moves) -> picks y-rotation with 0 B moves (z2 y R' D' L' R2)!
+		const polShot = rec82.polishAdvisorCandidate('z2', ["B'", "D'", "F'", 'B2'], 'cross');
+		assert.strictEqual(polShot.toks.length, 4, 'Preserves exact 4 STM optimal length');
+		assert.strictEqual(ergo.scoreMoveSequence(polShot.toks, 'solve').bCnt, 0, `Auto y-rotation eliminates all B moves: ${polShot.rot} ${polShot.toks.join(' ')}`);
+		assert(polShot.rot === 'z2 y' || polShot.rot === "z2 y'", `Picks optimal y/y' inspection rotation: ${polShot.rot}`);
+
+		// Roux FB: x' L' U R' -> Rw' U R' (collapses leading rotation + L' into Rw'!)
+		const polRouxLead = rec82.polishAdvisorCandidate("x'", ["L'", 'U', "R'"], 'roux');
+		assert.strictEqual(polRouxLead.rot, '', `Collapses x' + L' into Rw' with empty rot: ${JSON.stringify(polRouxLead)}`);
+		assert.strictEqual(polRouxLead.toks.join(' '), "Rw' U R'", `Roux leading collapse exact: ${polRouxLead.toks.join(' ')}`);
+
+		// Roux FB inside wide rewrite: L' B R' -> Rw' U R' (0 B moves, exact FB state preserved!)
+		const polRouxIn = rec82.polishAdvisorCandidate('', ["L'", 'B', "R'"], 'roux');
+		assert.strictEqual(polRouxIn.toks.join(' '), "Rw' U R'", `Roux inside wide rewrite L' B R' -> Rw' U R': ${polRouxIn.toks.join(' ')}`);
+
+		// Cross inside wide rewrite: R' D B' R -> eliminates B via Uw or y-rotation while keeping D-cross solved!
+		const scrWideCross = "R' B D' R"; // inverse of R' D B' R
+		const optCrossWide = rec82.solveOptimalCross(scrWideCross, 3);
+		assert(optCrossWide && optCrossWide.len <= 4, 'Optimal Cross found for wide test');
+		assert.strictEqual(ergo.scoreMoveSequence(optCrossWide.moves, 'solve').bCnt, 0, `Optimal Cross eliminates B moves: ${optCrossWide.movesStr}`);
+		assert(c82.cubeutil.getProgress(applyStrToCC(scrWideCross + ' ' + optCrossWide.movesStr), 'cfop') <= 5, `Polished Optimal Cross solves D-cross: ${optCrossWide.movesStr}`);
+
+		// Autorecon Pass B1: L' x' at dt=170ms collapses to Rw', while D y at dt=170ms stays separate (protects F2L pause)!
+		const optLx = rec82.optimizeReconRotations([
+			{ str: "L'", ts: 100, isRot: false, isInspection: false },
+			{ str: "x'", ts: 270, isRot: true, isInspection: false },
+			{ str: 'U', ts: 400, isRot: false, isInspection: false }
+		]);
+		assert.strictEqual(optLx.map(m => m.str).join(' '), "Rw' U", `Autorecon collapses L' x' (170ms) -> Rw': ${optLx.map(m => m.str).join(' ')}`);
+		const optDy = rec82.optimizeReconRotations([
+			{ str: 'D', ts: 100, isRot: false, isInspection: false },
+			{ str: 'y', ts: 270, isRot: true, isInspection: false },
+			{ str: 'R', ts: 400, isRot: false, isInspection: false }
+		]);
+		assert.strictEqual(optDy.map(m => m.str).join(' '), 'D y R', `Autorecon keeps D y (170ms) separate to protect F2L pause: ${optDy.map(m => m.str).join(' ')}`);
+
+		passed++;
+		console.log(`  [PASS] Ergonomic 3x3 Scrambler (10/10 exact WCA states, B moves ${origBTot}->${optBTot}) & Ergonomic Optimal Advisors (+auto y-rot & Rw/Uw/Fw wide moves)`);
+	} catch (err) {
+		console.error('  [FAIL] Ergonomic 3x3 Scrambler & Optimal Advisors test');
 		console.error(err);
 		process.exitCode = 1;
 	}
